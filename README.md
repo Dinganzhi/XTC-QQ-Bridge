@@ -14,7 +14,7 @@
 >
 > 本版本起**不再新增功能**。后续版本只做缺陷修复、稳定性改进、文档与兼容性调整，
 > 直到 `1.0.0` 正式版发布。已规划但未实现的能力不会进入 `1.0.0`。
-> 如需新功能，请先开 issue 讨论，并预期在 `1.1.0` 之后评估。
+> 如需新功能，请先开 issue 讨论，并预期在后续版本中评估。
 
 > [!NOTE]
 > - 支持平台：**Windows / Linux / macOS**，只需目标 Android 环境开放 ADB 调试。
@@ -1590,7 +1590,7 @@ xtc-qq-bridge.exe                    # 启动桥接（Ctrl+C 退出）
 **(a) GitHub Actions（推荐，本项目已配好）**：推一个 tag 会为 6 个平台矩阵编译并把产物传到 Actions 附件：
 
 ```bash
-git tag v1.1.0 && git push origin v1.1.0      # 触发 .github/workflows/build-release.yml
+git tag v1.2.0 && git push origin v1.2.0      # 触发 .github/workflows/build-release.yml
 ```
 
 工作流做的事：跑离线测试 -> 矩阵编译（Windows/Linux/macOS × x86_64/arm64）-> 每个产物跑
