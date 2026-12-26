@@ -391,8 +391,8 @@ def test_history_source_from_plugin_payload() -> None:
 
 def test_about_command_both_sides() -> None:
     """「关于」命令：文案精简且信息完整，手表侧可直接回复，帮助列表里可见。"""
-    from xtc_qq_bridge.version import (AUTHOR, LICENSE_NAME, REPO_URL,
-                                       __version__, about_text)
+    from xtc_qq_bridge.version import (AUTHOR, CONTRIBUTORS, LICENSE_NAME,
+                                       REPO_URL, __version__, about_text)
 
     text = about_text()
     lines = [ln for ln in text.splitlines() if ln.strip()]
@@ -405,6 +405,9 @@ def test_about_command_both_sides() -> None:
     check("关于含作者/仓库/许可证/反馈",
           all(x in text for x in (AUTHOR, REPO_URL, LICENSE_NAME, REPO_URL + "/issues")),
           f"{AUTHOR} | {REPO_URL} | {LICENSE_NAME}")
+    check("关于含贡献者名单",
+          "贡献者：" in text and all(n in text for n in CONTRIBUTORS),
+          str(CONTRIBUTORS))
     check("关于含版权且用 Copyright 而非 ©",
           "版权：Copyright 2026 Dinganzhi" in text and "©" not in text)
     check("关于不含电话号码等私密信息",

@@ -23,7 +23,7 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                   "/小天才 提醒 <群号> <QQID> [内容]    在指定QQ群内@提醒该用户\n"
                   "/小天才 历史消息 [条数] [来源]   查看对话记录（默认20条，可只看 手表/QQ群/QQ私聊）\n"
                   "/小天才 查看图片 <编码>      把历史里那张图重新发回QQ（编码见历史里的 #xxx）\n"
-                  "/小天才 关于                  查看版本、作者、仓库、许可证信息")
+                  "/小天才 关于                  查看版本、作者、贡献者、仓库、许可证信息")
 
     def __init__(self, cfg: dict, adb, xtc, forwarder, logger=None):
         self.cfg = cfg

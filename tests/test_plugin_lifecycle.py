@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import re
 import sys
 import threading
 import types
@@ -416,10 +417,21 @@ class AboutTests(unittest.TestCase):
         self.assertEqual(f"XTC-QQ-Bridge {bridge_version.__version__}", lines[0])
         self.assertNotIn("v" + bridge_version.__version__, text)
         self.assertIn(bridge_version.AUTHOR, text)
+        self.assertIn("贡献者：", text)
+        for name in bridge_version.CONTRIBUTORS:
+            self.assertIn(name, text)
         self.assertIn(bridge_version.REPO_URL, text)
         self.assertIn(bridge_version.LICENSE_NAME, text)
         self.assertIn("版权：Copyright 2026 Dinganzhi", text)
         self.assertNotIn("©", text)
+        self.assertNotIn("@", text)
+
+    def test_about_contributors_match_contributors_md(self):
+        """关于里的贡献者名单必须与 CONTRIBUTORS.md 的 All Contributors 同步。"""
+        md = (ROOT / "CONTRIBUTORS.md").read_text(encoding="utf-8")
+        section = md.split("## All Contributors", 1)[1].split("\n## ", 1)[0]
+        handles = re.findall(r"\[@([A-Za-z0-9_.-]+)\]", section)
+        self.assertEqual(list(bridge_version.CONTRIBUTORS), handles)
 
     def test_about_listed_in_usage_and_command_detection(self):
         self.assertIn("关于", PLUGIN._USAGE)

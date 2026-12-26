@@ -44,6 +44,8 @@ _FALLBACK_LOGGER = logging.getLogger("xtc_qq_bridge")
 _PLUGIN_VERSION = "1.1.0-alpha.1"
 _PLUGIN_TITLE = "XTC-QQ-Bridge"
 _PLUGIN_AUTHOR = "Dinganzhi"
+# 与 version.CONTRIBUTORS 保持一致；只放展示名、不加 @，避免在 QQ/手表侧输出账号链接。
+_PLUGIN_CONTRIBUTORS = ("Dinganzhi", "ShameimaruAyaw")
 _PLUGIN_REPO = "https://github.com/Dinganzhi/xtc-qq-bridge"
 _PLUGIN_ISSUES = _PLUGIN_REPO + "/issues"
 _PLUGIN_LICENSE = "Apache-2.0"
@@ -54,10 +56,10 @@ def _about_text() -> str:
     """「关于」命令文案（精简，避免在 QQ/手表上刷屏）。"""
     return (f"{_PLUGIN_TITLE} {_PLUGIN_VERSION}\n"
             f"作者：{_PLUGIN_AUTHOR}\n"
-            f"许可：{_PLUGIN_LICENSE}\n"
+            f"贡献者：{'、'.join(_PLUGIN_CONTRIBUTORS)}\n"
+            f"许可：{_PLUGIN_LICENSE}；版权：{_PLUGIN_COPYRIGHT}\n"
             f"仓库：{_PLUGIN_REPO}\n"
-            f"反馈：{_PLUGIN_ISSUES}\n"
-            f"版权：{_PLUGIN_COPYRIGHT}")
+            f"反馈：{_PLUGIN_ISSUES}")
 
 
 _USAGE = ("用法：\n"
@@ -67,7 +69,7 @@ _USAGE = ("用法：\n"
           "/小天才 初始化        检测并恢复界面状态（登录/聊天/输入框）\n"
           "/小天才 历史消息 [条数] [来源]  查看历史记录（默认20条，可只看 手表/QQ群/QQ私聊）\n"
           "/小天才 查看图片 <编码>  把历史里那张图重新发回来（编码见历史里的 #xxx）\n"
-          "/小天才 关于          查看版本、作者、仓库、许可证信息\n"
+          "/小天才 关于          查看版本、作者、贡献者、仓库、许可证信息\n"
           "/小天才 命令模式      切换命令模式（开=仅命令转发；关=所有新消息都转发）")
 
 # 桥接没有回 /api/result（插件侧等待超时 / 桥接未确认送达）时的统一失败提示。
