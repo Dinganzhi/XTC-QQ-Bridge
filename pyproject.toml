@@ -66,6 +66,7 @@ version = { attr = "xtc_qq_bridge.version.__version__" }
     "astrbot_plugin_xtc_bridge/main.py",
     "astrbot_plugin_xtc_bridge/metadata.yaml",
     "astrbot_plugin_xtc_bridge/_conf_schema.json",
+    "astrbot_plugin_xtc_bridge/commands.json",
     "astrbot_plugin_xtc_bridge/plugin_config.example.json",
     "astrbot_plugin_xtc_bridge/README.md",
 ]

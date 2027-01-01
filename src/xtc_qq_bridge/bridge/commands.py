@@ -7,16 +7,40 @@ from .shared import *  # noqa: F401,F403
 # 按字符拆开（`allow_from: "10001"` -> ['1','0',...]），`/小天才 提醒` 永远匹配不上群号。
 from .reverse import _allow_values
 from ..version import about_text
+from .. import command_defs
 
 
 # `/小天才 对话` 的子命令用法（无参数时返回；与帮助列表里的一行互相补充）。
-_AI_CHAT_CMD_USAGE = ("用法：/小天才 对话 <内容>\n"
+# 前缀 `/小天才` 与 `/xtc` 等价，子命令别名：对话 / 聊天 / ai。
+_AI_CHAT_CMD_USAGE = ("用法：/小天才 对话 <内容>（也可用 /xtc 对话 <内容>）\n"
                       "      /小天才 对话 清空    清空 AI 对话上下文\n"
                       "别名：ai / AI；清空也可写 清除 / clear / 重置")
 
 
 class CommandMixin:
     """命令去重与 xtc 命令辅助"""
+
+    # ---------------------------------------------------------- 命令前缀/别名
+
+    def _active_xtc_cmd_prefixes(self) -> list[str]:
+        """当前生效的手表侧命令前缀列表。
+
+        属性名 `_xtc_cmd_prefixes` 与 core.__init__ 里的列表保持一致；方法不能叫
+        同名（否则实例属性会被方法解析顺序/调用方式搞混）。兼容旧测试/旧代码只
+        设置 `_xtc_cmd_prefix` 的情况。
+        """
+        prefixes = getattr(self, "_xtc_cmd_prefixes", None)
+        if isinstance(prefixes, (list, tuple)):
+            return [str(p) for p in prefixes if str(p)]
+        one = str(getattr(self, "_xtc_cmd_prefix", "") or "")
+        return [one] if one else []
+
+    def _match_xtc_cmd_prefix(self, text: str) -> str:
+        """返回 `text` 开头命中的命令前缀（最长优先/英文大小写不敏感）。"""
+        return command_defs.match_prefix(text, self._active_xtc_cmd_prefixes())
+
+    def _is_xtc_cmd_text(self, text: str) -> bool:
+        return bool(self._match_xtc_cmd_prefix(text))
 
     def _load_cmd_done(self) -> None:
         """读取已执行命令身份 (side, text, time_label)。"""
@@ -152,38 +176,46 @@ class CommandMixin:
 
     def _do_cmd_job(self, text: str) -> bool:
         """执行 xtc 侧命令。返回是否成功回复（失败时调用方复位去重，允许下轮重试）。
-        语法错误 / 无法识别的子命令 / 缺参数 -> 一律回复完整帮助列表。"""
+        语法错误 / 无法识别的子命令 / 缺参数 -> 一律回复完整帮助列表。
+
+        前缀与子命令都来自共享命令表：`/小天才 ...` 与 `/xtc ...` 等价，
+        子命令支持中英文（发送/send、关于/about/版本/version 等）。
+        """
         raw = (text or "").strip()
-        if not self._xtc_cmd_prefix or not raw.startswith(self._xtc_cmd_prefix):
+        prefix = self._match_xtc_cmd_prefix(raw)
+        if not prefix:
             return True  # 非命令消息不应到任务里（轮询已过滤）
-        rest = raw[len(self._xtc_cmd_prefix):].strip()
-        if not rest or rest in ("帮助", "help", "-h", "?"):
+        rest = raw[len(prefix):].strip()
+        if not rest:
             return self._reply_into_xtc(self._xtc_usage())
         sub, _, args = rest.partition(" ")
         sub = sub.strip()
         args = args.strip()
+        canonical = command_defs.canonical_subcommand(sub)
+        if canonical is None or canonical == "help":
+            return self._reply_into_xtc(self._xtc_usage())
         reply = None
         try:
-            if sub in ("历史消息", "history"):
+            if canonical == "history":
                 # 结果由子命令**自己写回聊天**，返回值是"写回是否成功"：
                 # 必须原样往上返回，失败才能让工作线程复位重试（A6）。
                 return self._settle_cmd_reply(self._cmd_history(args))
-            elif sub in ("查看图片", "看图", "image"):
+            elif canonical == "image":
                 return self._settle_cmd_reply(self._cmd_view_image(args))
-            elif sub.lower() in ("对话", "聊天", "ai"):
+            elif canonical == "ai":
                 # 入队即算成功（A6）：AI 回复稍后由独立线程异步写回，
                 # 不能让命令工作线程在这里等几十秒。
                 return self._settle_cmd_reply(self._cmd_ai_chat(args))
-            elif sub in ("搜索", "search"):
+            elif canonical == "search":
                 reply = self._cmd_search(args)
-            elif sub in ("在线人数", "online"):
+            elif canonical == "online":
                 reply = self._cmd_online(args)
-            elif sub in ("提醒", "remind"):
+            elif canonical == "remind":
                 reply = self._cmd_remind(args)
-            elif sub in ("关于", "about", "版本", "version"):
+            elif canonical == "about":
                 reply = about_text()
             else:
-                reply = self._xtc_usage()            # 无法识别 -> 帮助列表
+                reply = self._xtc_usage()            # 该侧不支持的子命令 -> 帮助列表
         except Exception as e:  # noqa: BLE001
             self._log("warning", f"xtc 命令执行异常: {e}")
             reply = self._xtc_usage()
@@ -238,7 +270,7 @@ class CommandMixin:
         """
         code = (args or "").strip().lstrip("#").strip()
         if not code:
-            return ("用法：/小天才 查看图片 <编码>\n"
+            return ("用法：/小天才 查看图片 <编码>（也可用 /xtc image <编码>）\n"
                     "编码在 /小天才 历史消息 的图片行尾（#xxxxxxxx），可直接复制。")
         # 已处于工作线程：直接同步执行（图通过转发器发回 QQ）；
         # 结果回写是否成功如实上报，失败才能重试（A6）。

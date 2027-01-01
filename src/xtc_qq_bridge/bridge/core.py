@@ -13,17 +13,14 @@ from .login import LoginMixin
 from .history import HistoryMixin
 from .commands import CommandMixin
 from .ai_chat import AIChatMixin
+from .. import command_defs
 
 
 class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                     HistoryMixin, CommandMixin, AIChatMixin):
-    _XTC_USAGE = ("用法（在小天才聊天里直接输入）：\n"
-                  "/小天才 搜索 <昵称>          白名单QQ私聊/群聊中找人（附最后消息时间）\n"
-                  "/小天才 在线人数 <分钟>      最近N分钟白名单QQ会话发言人数（1-60）\n"
-                  "/小天才 提醒 <群号> <QQID> [内容]    在指定QQ群内@提醒该用户\n"
-                  "/小天才 历史消息 [条数] [来源]   查看对话记录（默认20条，可只看 手表/QQ群/QQ私聊）\n"
-                  "/小天才 查看图片 <编码>      把历史里那张图重新发回QQ（编码见历史里的 #xxx）\n"
-                  "/小天才 关于                  查看版本、作者、贡献者、仓库、许可证信息")
+    # 由共享命令表（astrbot_plugin_xtc_bridge/commands.json）生成；
+    # __init__ 里会按实际生效的手表侧前缀重建一次，保证帮助里的前缀与配置一致。
+    _XTC_USAGE = command_defs.build_usage("watch")
 
     def __init__(self, cfg: dict, adb, xtc, forwarder, logger=None):
         self.cfg = cfg
@@ -280,11 +277,15 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
         self._auto_login_enabled = bool(
             (cfg.get("xiaotiancai") or {}).get("auto_login", True))
         # xtc 侧命令（在小天才聊天里直接输入，由本桥程序解析执行，与 QQ 命令隔离）：
-        # 命令前缀。去重按"身份 (侧, 文本, 时间标签)"：已执行过的命令（文件持久化）
+        # 默认同时支持 `/小天才` 与 `/xtc`，命令名/子命令别名来自共享命令表
+        # astrbot_plugin_xtc_bridge/commands.json；旧的 cmd_prefix 配置仍兼容。
+        # 去重按"身份 (侧, 文本, 时间标签)"：已执行过的命令（文件持久化）
         # 不再重复执行——即使消息仍是"最新一条"或桥接重启，也不会反复发帮助；
         # 用户再次输入相同命令（新消息/新时间标签）仍可执行。
-        self._xtc_cmd_prefix = str(
-            (cfg.get("xiaotiancai") or {}).get("cmd_prefix", "/小天才")).strip()
+        self._xtc_cmd_prefixes = command_defs.resolve_watch_prefixes(
+            cfg.get("xiaotiancai") or {})
+        self._xtc_cmd_prefix = self._xtc_cmd_prefixes[0] if self._xtc_cmd_prefixes else ""
+        self._XTC_USAGE = command_defs.build_usage("watch", self._xtc_cmd_prefixes)
         self._cmd_pending: dict[str, tuple[str, str]] = {}  # text -> (side, label)
         # 用 dict 保持插入顺序（修剪时淘汰最旧的）；旧版是 set，
         # 修剪用 list(set)[-N:] 会随机丢记录，见 commands._load_cmd_done 的注释。
@@ -784,8 +785,7 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                                               f"界面自愈: {state}")
                 else:
                     self._poll_fail_streak = 0
-                is_cmd_text = bool(self._xtc_cmd_prefix and text
-                                   and text.startswith(self._xtc_cmd_prefix))
+                is_cmd_text = bool(text and self._is_xtc_cmd_text(text))
                 # xtc 侧命令（/小天才 …）：手表侧或家长侧输入均可。
                 # 1) 手表侧（对方发来）的命令 -> 执行，不转发、不入消息库；
                 #    已被处理过（同一侧+同一文本+同一时间标签）就不再进入执行流程，
@@ -800,7 +800,7 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                 #    扫最近若干条自己发的消息；跳过桥接自己转发过去的旧命令文本
                 elif own_recent:
                     for t, lbl in own_recent:
-                        if not (self._xtc_cmd_prefix and t.startswith(self._xtc_cmd_prefix)):
+                        if not self._is_xtc_cmd_text(t):
                             continue
                         if self.history.seen("qq2xtc", t):
                             continue  # 曾经由桥接转发进聊天的文本，不视为新输入的命令
@@ -1094,7 +1094,7 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                             continue                    # 送达确认这类系统提示：不转发也不当边界
                     except Exception:  # noqa: BLE001
                         pass
-                    if self._xtc_cmd_prefix and text.startswith(self._xtc_cmd_prefix):
+                    if self._is_xtc_cmd_text(text):
                         continue                        # 命令文本由命令流程处理
                     # 身份用**这条消息自己的时间**（`own_label`，与实时路径的 `_label_for_bubble`
                     # 同源），显示时间由 `_display_time_label` 统一决定（实时=当前时间，

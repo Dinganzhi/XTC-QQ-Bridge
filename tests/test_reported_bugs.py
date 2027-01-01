@@ -389,6 +389,75 @@ def test_history_source_from_plugin_payload() -> None:
         cleanup(root)
 
 
+def test_command_prefixes_and_shared_table() -> None:
+    """`/xtc` 与 `/小天才` 等价；前缀/别名来自共享 command_defs（commands.json）。"""
+    from xtc_qq_bridge import command_defs
+    from xtc_qq_bridge.version import about_text
+
+    check("共享命令前缀", command_defs.prefixes() == ["小天才", "xtc"],
+          str(command_defs.prefixes()))
+    check("手表侧默认前缀", command_defs.default_watch_prefixes() == ["/小天才", "/xtc"],
+          str(command_defs.default_watch_prefixes()))
+    check("cmd_prefixes 覆盖", command_defs.resolve_watch_prefixes(
+        {"cmd_prefixes": ["/x", "/y"]}) == ["/x", "/y"])
+    check("旧 cmd_prefix 兼容", command_defs.resolve_watch_prefixes(
+        {"cmd_prefix": "/"}) == ["/"])
+    check("空列表关闭命令", command_defs.resolve_watch_prefixes({"cmd_prefixes": []}) == [])
+    check("中英文子命令归一",
+          command_defs.canonical_subcommand("发送") == "send"
+          and command_defs.canonical_subcommand("SEND") == "send"
+          and command_defs.canonical_subcommand("关于") == "about"
+          and command_defs.canonical_subcommand("Version") == "about"
+          and command_defs.canonical_subcommand("不存在") is None)
+
+    root = tmp_root()
+    try:
+        br = make_bridge(root)
+        check("桥接默认同时接受 /小天才 与 /xtc",
+              br._xtc_cmd_prefixes == ["/小天才", "/xtc"], str(br._xtc_cmd_prefixes))
+        check("_is_xtc_cmd_text 识别双前缀",
+              br._is_xtc_cmd_text("/xtc 关于") and br._is_xtc_cmd_text("/小天才 历史消息")
+              and not br._is_xtc_cmd_text("/xtc2 关于"))
+        replies: list[str] = []
+        br._reply_into_xtc = lambda t: (replies.append(t), True)[1]
+
+        ok = br._do_cmd_job("/xtc 关于")
+        check("/xtc 关于 可用", ok is True and replies and replies[-1] == about_text(),
+              replies[-1][:40] if replies else "(无)")
+        ok = br._do_cmd_job("/XTC ABOUT")
+        check("/XTC ABOUT（大写）可用", ok is True and replies and replies[-1] == about_text())
+        ok = br._do_cmd_job("/小天才 version")
+        check("/小天才 version 可用", ok is True and replies and replies[-1] == about_text())
+        ok = br._do_cmd_job("/xtc 帮助")
+        check("/xtc 帮助 返回带 /xtc 与别名", ok is True and replies
+              and "/xtc" in replies[-1] and "搜索/search" in replies[-1],
+              replies[-1].splitlines()[0] if replies else "(无)")
+        n = len(replies)
+        ok = br._do_cmd_job("/xtc 不存在的命令")
+        check("未知子命令回帮助", ok is True and len(replies) == n + 1
+              and "用法" in replies[-1])
+
+        _SEQ["n"] += 1
+        paths = _paths(root)
+        cfg = {"target": {"xtc_contact": "张三"},
+               "xiaotiancai": {"cmd_prefixes": ["/x"]}, "webhook": {}}
+        br2 = bridge_mod.MessageBridge(cfg, adb=None, xtc=None, forwarder=None, logger=None)
+        br2.msgs = MessageLog(path=str(paths["msgs"]))
+        br2._cmd_done_file = str(paths["done"])
+        br2._load_cmd_done()
+        check("自定义 cmd_prefixes 生效", br2._xtc_cmd_prefixes == ["/x"],
+              str(br2._xtc_cmd_prefixes))
+        replies2: list[str] = []
+        br2._reply_into_xtc = lambda t: (replies2.append(t), True)[1]
+        ok = br2._do_cmd_job("/x 关于")
+        check("/x 关于 可用（自定义前缀）", ok is True and replies2 and replies2[-1] == about_text())
+        n2 = len(replies2)
+        ok = br2._do_cmd_job("/小天才 关于")
+        check("显式自定义后不再使用默认前缀", ok is True and len(replies2) == n2)
+    finally:
+        cleanup(root)
+
+
 def test_about_command_both_sides() -> None:
     """「关于」命令：文案精简且信息完整，手表侧可直接回复，帮助列表里可见。"""
     from xtc_qq_bridge.version import (AUTHOR, CONTRIBUTORS, LICENSE_NAME,
@@ -6673,6 +6742,7 @@ def main() -> int:
                test_history_source_tags, test_history_source_from_plugin_payload,
                test_media_bubble_label_match_does_not_crash,
                test_about_command_both_sides,
+               test_command_prefixes_and_shared_table,
                test_command_not_repeated, test_login_detection,
                test_password_field_masked, test_login_progress_not_failure,
                test_send_result_is_honest, test_send_speed_fast_path,

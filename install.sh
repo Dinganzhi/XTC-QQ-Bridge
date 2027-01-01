@@ -131,7 +131,7 @@ if ! mkdir -p "$DEST"; then
     exit 1
 fi
 copied=0
-for f in main.py metadata.yaml _conf_schema.json README.md; do
+for f in main.py metadata.yaml _conf_schema.json commands.json README.md; do
     if [ -f "$SRC/astrbot_plugin_xtc_bridge/$f" ]; then
         # cp 失败必须当场报错退出：旧实现失败也继续，最后还打印 "[OK] 插件已复制"
         if cp -f "$SRC/astrbot_plugin_xtc_bridge/$f" "$DEST/"; then

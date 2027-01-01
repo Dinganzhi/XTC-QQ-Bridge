@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from xtc_qq_bridge import version as bridge_version  # noqa: E402
+from xtc_qq_bridge import command_defs  # noqa: E402
 
 
 def load_plugin():
@@ -37,8 +38,14 @@ def load_plugin():
 
     modules["astrbot.api"].star = types.SimpleNamespace(Star=Star, Context=object)
     modules["astrbot.api.event"].AstrMessageEvent = object
+    command_calls: list[tuple[tuple, dict]] = []
+
+    def _record_command(*a, **k):
+        command_calls.append((a, k))
+        return lambda fn: fn
+
     modules["astrbot.api.event"].filter = types.SimpleNamespace(
-        command=lambda *a, **k: lambda fn: fn,
+        command=_record_command,
         event_message_type=lambda *a, **k: lambda fn: fn,
         EventMessageType=types.SimpleNamespace(ALL="all"),
     )
@@ -49,6 +56,7 @@ def load_plugin():
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, modules):
         spec.loader.exec_module(module)
+    module._TEST_FILTER_CALLS = command_calls
     return module
 
 
@@ -439,6 +447,151 @@ class AboutTests(unittest.TestCase):
         self.assertTrue(PLUGIN.Main._looks_like_cmd("/小天才 关于"))
         self.assertTrue(PLUGIN.Main._looks_like_cmd("小天才 版本"))
         self.assertTrue(PLUGIN.Main._looks_like_cmd("/小天才 about"))
+
+    def test_xtc_prefix_and_bilingual_aliases(self):
+        """`/xtc` 与 `/小天才` 等价，子命令中英文均可；命令表来自共享 JSON。"""
+        self.assertEqual(PLUGIN._QQ_PREFIXES, command_defs.prefixes())
+        self.assertIn("xtc", PLUGIN._QQ_ALIASES)
+        # 同一份 commands.json：插件解析出的子命令别名与桥接侧完全一致
+        for alias, canonical in PLUGIN._SUBCOMMAND_ALIASES.items():
+            self.assertEqual(command_defs.canonical_subcommand(alias), canonical, alias)
+        for text in ("/xtc 关于", "/xtc about", "xtc 发送 你好", "/小天才 send 你好",
+                     "/xtc 帮助", "/小天才登录"):
+            self.assertTrue(PLUGIN.Main._looks_like_cmd(text), text)
+        self.assertFalse(PLUGIN.Main._looks_like_cmd("/xtc 不存在的命令"))
+        self.assertIn("/xtc", PLUGIN._USAGE)
+        self.assertIn("发送/send", PLUGIN._USAGE)
+        self.assertIn("关于/about/版本/version", PLUGIN._USAGE)
+
+    def test_command_registration_has_xtc_alias(self):
+        """AstrBot 侧命令注册：主命令 `小天才` 带 `xtc` 别名，旧登录命令名来自共享表。"""
+        calls = PLUGIN._TEST_FILTER_CALLS
+        found = [k.get("alias") for a, k in calls
+                 if a and a[0] == "小天才"]
+        self.assertTrue(found, calls)
+        self.assertEqual(set(found[0] or ()), {"xtc"})
+        names = [a[0] for a, _k in calls if a]
+        self.assertIn("小天才登录", names)
+
+
+class _FakeEvent:
+    """插件测试用事件：模拟 AstrBot 唤醒/命令参数与结果收集。"""
+
+    def __init__(self, text: str, *, sender: str = "10001", group: str = "",
+                 woken: bool = True):
+        self.message_str = text
+        self.message_obj = types.SimpleNamespace(message=[], message_str=text)
+        self.is_at_or_wake_command = woken
+        self.session = types.SimpleNamespace(platform_id="napcat", session_id=sender)
+        self._sender = sender
+        self._group = group
+        self.results: list[str] = []
+        self._has_send_oper = False
+
+    def get_sender_id(self):
+        return self._sender
+
+    def get_sender_name(self):
+        return "测试用户"
+
+    def get_group_id(self):
+        return self._group
+
+    def get_self_id(self):
+        return "99999"
+
+    def plain_result(self, text):
+        return text
+
+    def set_result(self, result):
+        self.results.append(result)
+
+
+class CommandShortcutTests(unittest.IsolatedAsyncioTestCase):
+    """AstrBot 端 `command_shortcuts`：把 QQ 命令映射到简写（如 xs -> send）。"""
+
+    def _make_plugin(self, config):
+        return PLUGIN.Main(types.SimpleNamespace(), config=config)
+
+    async def test_english_aliases_dispatch_same_command(self):
+        plugin = self._make_plugin({})
+        for raw in ("关于", "about", "版本", "version"):
+            with self.subTest(raw=raw):
+                ev = _FakeEvent(f"/xtc {raw}")
+                await plugin.on_xtc_command(ev, raw)
+                self.assertEqual(ev.results, [PLUGIN._about_text()])
+        ev = _FakeEvent("/xtc help")
+        await plugin.on_xtc_command(ev, "help")
+        self.assertEqual(ev.results, [PLUGIN._USAGE])
+        ev = _FakeEvent("/xtc 帮助")
+        await plugin.on_xtc_command(ev, "帮助")
+        self.assertEqual(ev.results, [PLUGIN._USAGE])
+
+    async def test_shortcut_targets_send_in_both_prefix_forms(self):
+        for target in ("send", "发送", "xtc send", "小天才 发送"):
+            with self.subTest(target=target):
+                plugin = self._make_plugin({"command_shortcuts": [f"xs={target}"]})
+                seen = []
+
+                async def fake_send(event, content):
+                    seen.append(content)
+
+                plugin._send_flow = fake_send
+                ev = _FakeEvent("xs 你好")
+                await plugin.on_all_message(ev)
+                self.assertEqual(seen, ["你好"])
+                self.assertTrue(ev._has_send_oper)
+
+    async def test_shortcut_about_and_command_mode_off_not_forwarded(self):
+        plugin = self._make_plugin({
+            "command_shortcuts": ["xq=小天才 关于"],
+            "command_mode": False,
+        })
+        forwarded = []
+
+        async def fake_forward(payload):
+            forwarded.append(payload)
+            return "OK"
+
+        plugin._forward_to_python = fake_forward
+        ev = _FakeEvent("xq")
+        await plugin.on_all_message(ev)
+        self.assertEqual(ev.results, [PLUGIN._about_text()])
+        self.assertEqual(forwarded, [])
+
+    async def test_shortcut_respects_plugin_whitelist(self):
+        plugin = self._make_plugin({
+            "command_shortcuts": ["xs=send"],
+            "allow_senders": ["20002"],
+        })
+        seen = []
+
+        async def fake_send(event, content):
+            seen.append(content)
+
+        plugin._send_flow = fake_send
+        ev = _FakeEvent("xs 你好", sender="10001")
+        await plugin.on_all_message(ev)
+        self.assertEqual(seen, [])
+        self.assertTrue(ev.results and "无权限" in ev.results[0])
+
+    async def test_shortcut_requires_wake_in_group(self):
+        plugin = self._make_plugin({
+            "command_shortcuts": ["xs=send"],
+            "command_mode": False,
+        })
+        forwarded = []
+
+        async def fake_forward(payload):
+            forwarded.append(payload)
+            return "OK"
+
+        plugin._forward_to_python = fake_forward
+        ev = _FakeEvent("xs 你好", group="123456", woken=False)
+        await plugin.on_all_message(ev)
+        # 未唤醒的群消息不应被当作命令；按普通消息转发（不会被简写吞掉）
+        self.assertEqual(len(forwarded), 1)
+        self.assertIn("xs 你好", forwarded[0].get("message", ""))
 
     def test_plugin_metadata_version_matches_bridge(self):
         meta = (ROOT / "astrbot_plugin_xtc_bridge/metadata.yaml").read_text(encoding="utf-8")

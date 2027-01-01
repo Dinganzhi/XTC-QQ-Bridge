@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from .shared import *  # noqa: F401,F403
 from ..utils import timelabel
+from .. import command_defs
 
 
 # 帮助列表里的 AI 对话说明。为什么加在这里而不是 core 的 _XTC_USAGE：
 # core 只保留生命周期挂钩，帮助文本仍由 `_xtc_usage` 统一返回。
-_AI_CHAT_USAGE_LINE = "/小天才 对话 <内容>          与 AstrBot AI 对话（对话 清空 清空上下文）"
+# 命令名/别名来自共享命令表，避免改了 commands.json 后这里的帮助还停在旧名字。
+_AI_CHAT_USAGE_LINE = command_defs.build_ai_usage_line()
 
 
 class HistoryMixin:
@@ -305,7 +307,7 @@ class HistoryMixin:
                 continue
             if any(text.startswith(p) for p in sys_prefixes):
                 continue
-            if self._xtc_cmd_prefix and text.startswith(self._xtc_cmd_prefix):
+            if self._is_xtc_cmd_text(text):
                 continue
             if text.startswith("图片消息"):
                 # 图片气泡的无障碍描述（"图片消息，双击查看"）偶尔会被当成一条文本读进来，
@@ -401,5 +403,9 @@ class HistoryMixin:
         return timelabel.label_epoch(time_label, now)
 
     def _xtc_usage(self) -> str:
-        return self._XTC_USAGE + "\n" + _AI_CHAT_USAGE_LINE
+        # 自定义手表侧前缀时，AI 行也跟着使用当前生效的前缀。
+        prefixes = getattr(self, "_xtc_cmd_prefixes", None)
+        ai_line = (command_defs.build_ai_usage_line(prefixes)
+                   if isinstance(prefixes, (list, tuple)) else _AI_CHAT_USAGE_LINE)
+        return self._XTC_USAGE + (("\n" + ai_line) if ai_line else "")
 

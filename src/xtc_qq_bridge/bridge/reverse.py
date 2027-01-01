@@ -235,8 +235,7 @@ class ReverseMixin:
             self._archive_qq_send(text, user_id=user_id, group_id=group_id)
         # 命令类文本（/小天才 …）的"结果"由命令任务自己写回小天才聊天，
         # 不再向 QQ 发"发送成功"确认，避免误导。
-        is_cmd_text = bool(self._xtc_cmd_prefix
-                           and text.startswith(self._xtc_cmd_prefix))
+        is_cmd_text = self._is_xtc_cmd_text(text)
         if self._confirm_delivery() and (user_id or group_id) and not is_cmd_text:
             result_msg = ("发送成功：" if ok else "发送失败：") + text
             if request_id:
@@ -281,7 +280,7 @@ class ReverseMixin:
             return
         if any(content.startswith(p) for p in self._system_msg_prefixes()):
             return
-        if self._xtc_cmd_prefix and content.startswith(self._xtc_cmd_prefix):
+        if self._is_xtc_cmd_text(content):
             return
         self.msgs.append("qq", sender, content,
                          source=self._qq_source(user_id, group_id),

@@ -148,7 +148,7 @@ class AIChatMixin:
         """
         msg = str(text or "").strip()
         if not msg:
-            return "用法：/小天才 对话 <内容>"
+            return "用法：/小天才 对话 <内容>（也可用 /xtc 对话 <内容>）"
         if not getattr(self, "_ai_enabled", False):
             return "AI 对话未开启（config.yaml -> ai_chat.enabled: true 可开启）"
         if getattr(self, "_ai_client", None) is None:

@@ -6,5 +6,6 @@
   "python_callback_token": "change-me-webhook-token",
   "allow_senders": [],
   "allow_groups": [],
-  "platform_id": ""
+  "platform_id": "",
+  "command_shortcuts": []
 }

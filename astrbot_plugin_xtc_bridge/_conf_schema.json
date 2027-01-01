@@ -42,7 +42,12 @@
   "command_mode": {
     "type": "bool",
     "default": true,
-    "description": "命令模式：true=仅 /小天才 命令触发转发；false=群/私聊所有新消息都转发到小天才"
+    "description": "命令模式：true=仅 /小天才（或 /xtc）命令触发转发；false=群/私聊所有新消息都转发到小天才"
+  },
+  "command_shortcuts": {
+    "type": "list",
+    "default": [],
+    "description": "QQ 侧简写命令，格式：别名=目标。例：xs=send（映射 /小天才 发送 与 /xtc send，配置后可用 /xs <文本>）；也支持 dl=login、xq=about 等；目标可写 send、xtc send 或 小天才 发送"
   },
   "ai_system_prompt": {
     "type": "string",

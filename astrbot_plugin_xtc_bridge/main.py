@@ -5,12 +5,16 @@
 1. Python -> QQ：暴露本地 HTTP 端点（默认 http://127.0.0.1:11452/api/forward），
    接收 Python 桥脚本（main.py）的转发请求，经 context.send_message() 发送 QQ 消息。
    /api/forward 会等待实际发送结果再返回（避免"假成功"）。
-2. QQ -> 小天才：子命令 `/小天才 发送|登录|自动登录|初始化|历史消息|关于|命令模式`；
+2. QQ -> 小天才：命令前缀 `/小天才` 与 `/xtc` 等价，子命令支持中英文
+   （如 `发送` / `send`、`关于` / `about` / `版本` / `version`）；命令名/别名统一维护在
+   `commands.json`。AstrBot 端还可在插件配置 `command_shortcuts` 里配置简写命令
+   （如 `xs=send`，之后 `/xs <文本>` 等价于 `/小天才 发送 <文本>`）。
    「命令模式」关闭时，群/私聊所有新消息都会转发到小天才。
 
 关键 API（v4）：
 - Star 基类：继承 star.Star，__init__(context, config)，async initialize()/terminate()
-- 命令过滤：@filter.command("小天才")，剩余文本用 GreedyStr 接收
+- 命令过滤：@filter.command("小天才", alias={"xtc"})，剩余文本用 GreedyStr 接收
+  （前缀列表来自 commands.json）
 - 主动发送：await self.context.send_message("平台ID:消息类型:会话ID", MessageChain)
   其中 消息类型 = FriendMessage（私聊）/ GroupMessage（群聊），平台 ID 可用 /sid 查看
 """
@@ -30,6 +34,7 @@ from collections import deque
 from concurrent.futures import CancelledError as FutureCancelledError, Future
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from astrbot.api import star
 from astrbot.api.event import AstrMessageEvent, filter
@@ -62,15 +67,78 @@ def _about_text() -> str:
             f"反馈：{_PLUGIN_ISSUES}")
 
 
-_USAGE = ("用法：\n"
-          "/小天才 发送 <文本>    把消息发到小天才手表\n"
-          "/小天才 登录          手动登录小天才\n"
-          "/小天才 自动登录      开启/关闭十分钟自动登录检测\n"
-          "/小天才 初始化        检测并恢复界面状态（登录/聊天/输入框）\n"
-          "/小天才 历史消息 [条数] [来源]  查看历史记录（默认20条，可只看 手表/QQ群/QQ私聊）\n"
-          "/小天才 查看图片 <编码>  把历史里那张图重新发回来（编码见历史里的 #xxx）\n"
-          "/小天才 关于          查看版本、作者、贡献者、仓库、许可证信息\n"
-          "/小天才 命令模式      切换命令模式（开=仅命令转发；关=所有新消息都转发）")
+# ------------------------------------------------------------------ 共享命令表
+# 命令前缀、子命令的中英文别名与帮助，统一由同目录的 commands.json 定义；
+# 桥接（src/xtc_qq_bridge/command_defs.py）读取的也是这一份文件。改命令只需改
+# commands.json，QQ 侧与手表侧同步生效（重新加载插件/重启桥接后）。
+_COMMANDS_FILE = Path(__file__).with_name("commands.json")
+
+
+def _load_commands_file() -> dict:
+    try:
+        data = json.loads(_COMMANDS_FILE.read_text(encoding="utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(
+            f"读取命令定义失败：{_COMMANDS_FILE}（{exc}）；"
+            "请确认 AstrBot 插件目录里的 commands.json 已随插件一起安装") from exc
+    prefixes = data.get("prefixes") if isinstance(data, dict) else None
+    commands = data.get("commands") if isinstance(data, dict) else None
+    if not isinstance(prefixes, list) or not prefixes or not isinstance(commands, dict):
+        raise RuntimeError(f"命令定义格式错误：{_COMMANDS_FILE}")
+    return data
+
+
+_CMD_TABLE = _load_commands_file()
+_QQ_PREFIXES = [str(p).strip() for p in _CMD_TABLE["prefixes"] if str(p).strip()]
+_QQ_COMMAND = _QQ_PREFIXES[0]
+_QQ_ALIASES = set(_QQ_PREFIXES[1:])
+_SUBCOMMAND_ALIASES: dict[str, str] = {}
+for _canonical, _spec in (_CMD_TABLE.get("commands") or {}).items():
+    for _alias in (_spec or {}).get("aliases") or []:
+        _key = str(_alias).strip().casefold()
+        if _key:
+            _SUBCOMMAND_ALIASES[_key] = str(_canonical)
+_LEGACY_QQ = {
+    str(k).strip(): str(v).strip()
+    for k, v in ((_CMD_TABLE.get("legacy_qq") or {}).items())
+    if str(k).strip()
+}
+_LEGACY_LOGIN_CMD = next(
+    (name for name, canonical in _LEGACY_QQ.items() if canonical == "login"),
+    "小天才登录",
+)
+_QQ_COMMANDS = {
+    canonical for canonical, spec in (_CMD_TABLE.get("commands") or {}).items()
+    if isinstance((spec or {}).get("qq"), dict)
+}
+_USAGE_ORDER = list((_CMD_TABLE.get("usage") or {}).get("qq") or [])
+
+
+def _canonical_subcommand(sub: str) -> str | None:
+    return _SUBCOMMAND_ALIASES.get(str(sub or "").strip().casefold())
+
+
+def _build_qq_usage() -> str:
+    """按共享命令表生成 QQ 侧帮助（命令别名/描述改一处即可）。"""
+    forms = ["/" + p.lstrip("/") for p in _QQ_PREFIXES]
+    first = forms[0] if forms else "/小天才"
+    joined = " 或 ".join(forms) if forms else first
+    lines = [f"用法（{joined}，子命令中英文均可）："]
+    for canonical in _USAGE_ORDER:
+        spec = (_CMD_TABLE.get("commands") or {}).get(canonical) or {}
+        info = spec.get("qq")
+        if not isinstance(info, dict) or not info.get("help"):
+            continue
+        aliases = "/".join(str(a) for a in (spec.get("aliases") or []))
+        if not aliases:
+            continue
+        args = str(info.get("args") or "").strip()
+        line = f"{first} {aliases}" + (f" {args}" if args else "")
+        lines.append(f"{line}    {info['help']}")
+    return "\n".join(lines)
+
+
+_USAGE = _build_qq_usage()
 
 # 桥接没有回 /api/result（插件侧等待超时 / 桥接未确认送达）时的统一失败提示。
 # 旧实现超时返回 None 后调用方直接 `return`，用户只看到"命令没反应"，
@@ -332,48 +400,174 @@ class Main(star.Star):
         self._lg().info("[xtc_qq_bridge] 插件已停止")
 
     # ------------------------------------------------------------------ 命令
-    @filter.command("小天才")
+    @filter.command(_QQ_COMMAND, alias=set(_QQ_ALIASES))
     async def on_xtc_command(self, event: AstrMessageEvent, args: GreedyStr) -> None:
-        """子命令：发送 / 登录 / 自动登录 / 初始化 / 命令模式。"""
+        """QQ 侧命令：前缀 `/小天才` 与 `/xtc` 等价，子命令中英文均可。
+
+        具体命令/别名来自 commands.json（见 `_build_qq_usage`）。命令模式关闭时，
+        AstrBot 端配置的简写命令由 `on_all_message` 拦截，不在此处注册。
+        """
         try:
             self._remember_platform(event)
             if not self._is_sender_allowed(event):
                 event.set_result(event.plain_result("无权限执行此命令（不在白名单）"))
                 return
-            raw = (str(args) if args else "").strip()
-            if not raw:
-                event.set_result(event.plain_result(_USAGE))
-                return
-            sub, _, rest = raw.partition(" ")
-            rest = rest.strip()
-            if sub in ("发送", "send"):
-                if not rest:
-                    event.set_result(event.plain_result("用法：/小天才 发送 <文本>"))
-                    return
-                await self._send_flow(event, rest)
-            elif sub in ("登录", "login"):
-                await self._login_flow(event)
-            elif sub == "自动登录":
-                await self._toggle_flow(event, "auto_login")
-            elif sub == "初始化":
-                await self._toggle_flow(event, "init")
-            elif sub in ("历史消息", "history"):
-                await self._history_flow(event, rest)
-            elif sub in ("查看图片", "看图", "image"):
-                await self._view_image_flow(event, rest)
-            elif sub in ("关于", "about", "版本", "version"):
-                event.set_result(event.plain_result(_about_text()))
-            elif sub == "命令模式":
-                self._toggle_command_mode(event)
-            else:
-                event.set_result(event.plain_result(_USAGE))
+            await self._handle_command_text(event, str(args) if args else "")
         except Exception as e:  # noqa: BLE001
             self._lg().exception(f"[xtc_qq_bridge] 命令处理异常: {e}")
 
-    @filter.command("小天才登录")
+    @filter.command(_LEGACY_LOGIN_CMD)
     async def on_xtc_login_alias(self, event: AstrMessageEvent) -> None:
-        """旧命令别名：/小天才登录 = /小天才 登录"""
+        """旧命令别名：/小天才登录 = /小天才 登录（名称来自共享命令表）。"""
         await self.on_xtc_command(event, GreedyStr("登录"))
+
+    async def _handle_command_text(self, event: AstrMessageEvent, raw: str) -> None:
+        """解析并执行一条 QQ 侧命令文本（前缀由 AstrBot 剥离，`raw` 为子命令+参数）。"""
+        raw = (raw or "").strip()
+        if not raw:
+            event.set_result(event.plain_result(_USAGE))
+            return
+        sub, _, rest = raw.partition(" ")
+        rest = rest.strip()
+        canonical = _canonical_subcommand(sub)
+        if canonical is None:
+            event.set_result(event.plain_result(_USAGE))
+            return
+        await self._handle_canonical_command(event, canonical, rest)
+
+    async def _handle_canonical_command(self, event: AstrMessageEvent,
+                                        canonical: str, rest: str) -> None:
+        """按规范命令名分派；普通命令与自定义简写命令共用这一处实现。"""
+        rest = (rest or "").strip()
+        if canonical == "send":
+            if not rest:
+                event.set_result(event.plain_result(
+                    "用法：/小天才 发送 <文本>（也可用 /xtc send <文本>）"))
+                return
+            await self._send_flow(event, rest)
+        elif canonical == "login":
+            await self._login_flow(event)
+        elif canonical == "auto_login":
+            await self._toggle_flow(event, "auto_login")
+        elif canonical == "init":
+            await self._toggle_flow(event, "init")
+        elif canonical == "history":
+            await self._history_flow(event, rest)
+        elif canonical == "image":
+            await self._view_image_flow(event, rest)
+        elif canonical == "about":
+            event.set_result(event.plain_result(_about_text()))
+        elif canonical == "command_mode":
+            self._toggle_command_mode(event)
+        elif canonical == "help":
+            event.set_result(event.plain_result(_USAGE))
+        else:
+            event.set_result(event.plain_result(_USAGE))
+
+    # ------------------------------------------------------------------ 自定义简写命令（AstrBot 端配置）
+    @staticmethod
+    def _iter_shortcut_entries(raw):
+        """把 `command_shortcuts` 配置展开成 (别名, 目标) 二元组。
+
+        推荐写法是字符串列表 `["xs=send", "dl=login"]`（AstrBot WebUI 的 list 控件）；
+        同时兼容单行字符串、JSON 对象字符串和 {别名: 目标} 字典，方便测试/手工配置。
+        """
+        if isinstance(raw, dict):
+            for alias, target in raw.items():
+                yield str(alias), str(target)
+            return
+        if isinstance(raw, str):
+            text = raw.strip()
+            if text.startswith("{"):
+                try:
+                    parsed = json.loads(text)
+                except Exception:  # noqa: BLE001
+                    return
+                if isinstance(parsed, dict):
+                    for alias, target in parsed.items():
+                        yield str(alias), str(target)
+                return
+            raw = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not isinstance(raw, (list, tuple)):
+            return
+        for item in raw:
+            if isinstance(item, str):
+                if "=" not in item:
+                    continue
+                alias, target = item.split("=", 1)
+                if alias.strip() and target.strip():
+                    yield alias, target
+            elif isinstance(item, dict):
+                if item.get("alias") and (item.get("target") or item.get("command")):
+                    yield str(item.get("alias")), str(item.get("target") or item.get("command"))
+                elif len(item) == 1:
+                    alias, target = next(iter(item.items()))
+                    yield str(alias), str(target)
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                yield str(item[0]), str(item[1])
+
+    def _shortcut_map(self) -> dict[str, tuple[str, str]]:
+        """读取并校验 `command_shortcuts`：返回 {别名(casefold): (规范子命令, 固定参数)}。
+
+        目标可以写子命令（`send`/`发送`）或带前缀的完整命令（`xtc send` /
+        `小天才 发送`）；别名映射到 QQ 侧支持的规范命令。非法/目标不支持的条目
+        直接忽略（不影响其它条目），避免一颗坏配置拖垮全部简写。
+        """
+        config = getattr(self, "config", None)
+        raw = config.get("command_shortcuts", []) if hasattr(config, "get") else []
+        out: dict[str, tuple[str, str]] = {}
+        prefixes_cf = {p.casefold() for p in _QQ_PREFIXES}
+        for alias, target in self._iter_shortcut_entries(raw):
+            a = str(alias or "").strip().lstrip("/").strip()
+            if not a or any(ch.isspace() for ch in a):
+                continue
+            t = str(target or "").strip().lstrip("/").strip()
+            if not t:
+                continue
+            parts = t.split()
+            if parts and parts[0].casefold() in prefixes_cf:
+                parts = parts[1:]
+            if not parts:
+                continue
+            first = parts[0]
+            canonical = _LEGACY_QQ.get(first) or _LEGACY_QQ.get(first.casefold()) \
+                or _canonical_subcommand(first)
+            if canonical is None or canonical not in _QQ_COMMANDS:
+                continue
+            out[a.casefold()] = (canonical, " ".join(parts[1:]).strip())
+        return out
+
+    def _shortcut_match(self, event: AstrMessageEvent,
+                        text: str) -> tuple[str, str] | None:
+        """如果文本命中配置的简写命令，返回 (规范子命令, 参数)；否则 None。
+
+        AstrBot 的唤醒阶段会把 `/xs` 剥成 `xs`（并置 `is_at_or_wake_command`），
+        所以这里不要求前导斜杠；群聊里未唤醒的消息（该标志为 False）不当作命令。
+        """
+        shortcuts = self._shortcut_map()
+        if not shortcuts:
+            return None
+        if getattr(event, "is_at_or_wake_command", True) is False:
+            return None
+        t = (text or "").strip()
+        # 兼容直接调用/未剥唤醒前缀的情况：去掉开头的 @提及 与前导 "/"
+        while t.startswith("@"):
+            _, sep, tail = t.partition(" ")
+            if not sep:
+                return None
+            t = tail.strip()
+        t = t.lstrip("/").strip()
+        if not t:
+            return None
+        word, _, rest = t.partition(" ")
+        hit = shortcuts.get(word.casefold())
+        if hit is None:
+            return None
+        canonical, fixed = hit
+        args = rest.strip()
+        if fixed:
+            args = f"{fixed} {args}".strip()
+        return canonical, args
 
     # ------------------------------------------------------------------ 命令模式关闭时：所有消息转发
     @filter.event_message_type(filter.EventMessageType.ALL)
@@ -385,11 +579,24 @@ class Main(star.Star):
                 return
             # 无论命令模式开/关，都记录 QQ 活动（xtc 侧 搜索/在线人数 的数据源）
             self._record_activity(event)
+            raw_text = (event.message_str or "").strip()
+            # 自定义简写命令（如 /xs）没有注册成 AstrBot 命令，必须在全量监听里
+            # 先拦截：命令模式开/关都生效，并且不让它再被转发到手表。
+            shortcut = self._shortcut_match(event, raw_text)
+            if shortcut is not None:
+                if not self._is_sender_allowed(event):
+                    event.set_result(event.plain_result("无权限执行此命令（不在白名单）"))
+                    self._mark_event_handled(event)
+                    return
+                canonical, shortcut_args = shortcut
+                await self._handle_canonical_command(event, canonical, shortcut_args)
+                self._mark_event_handled(event)
+                return
             if self.config.get("command_mode", True):
                 return  # 命令模式开启：只处理命令（活动记录不受影响）
             if not self._is_sender_allowed(event):
                 return
-            text = (event.message_str or "").strip()
+            text = raw_text
             if not text or text.startswith("/"):
                 return  # 跳过命令本身（命令走 on_xtc_command）
             if self._is_astrbot_command(event, text):
@@ -432,7 +639,7 @@ class Main(star.Star):
         为什么需要它：AstrBot 的唤醒阶段（`astrbot/core/pipeline/waking_check/
         stage.py`）会把唤醒前缀从 `event.message_str` 里剥掉（"/help" -> "help"），
         所以 `text.startswith("/")` 对唤醒后的文本**恒为假**（死代码），而
-        `_looks_like_cmd` 只认"小天才"开头的命令 —— 两者都不拦时，命令模式关闭
+        `_looks_like_cmd` 只认"小天才"/"xtc"开头的命令 —— 两者都不拦时，命令模式关闭
         后 `help` 会被当成普通聊天转发到孩子的智能手表（手表侧还会再执行一遍）。
 
         判定方式（不改 sys.path、不依赖 AstrBot 私有模块）：
@@ -522,26 +729,27 @@ class Main(star.Star):
         """判断 QQ 文本是否形如对小天才机器人的命令调用（含去斜杠 / @提及 形式），
         用于防止命令文本在命令模式关闭时被当作普通消息转发。
 
-        **智能手表那一侧真的有命令**（`/小天才 历史消息`、`查看图片`、`搜索`、
-        `在线人数`、`提醒`、`关于`，实现在 `bridge/commands.py`）：这些文本一旦被
-        转发进手表聊天，桥接轮询时还会把它当命令再执行一遍。所以本方法必须继续
-        拦住这 6 个子命令（以及插件自身的 `小天才` / `小天才登录`），不能因为
-        命令模式关闭就放行 —— 这是与 `_is_astrbot_command`（AstrBot 命令）并列的
-        另一类命令文本，两者职责不同，不能互相替代。"""
+        前缀（`小天才` / `xtc`）与子命令别名来自共享 commands.json：手表侧也有
+        同名命令（`历史消息`、`查看图片`、`搜索`、`在线人数`、`提醒`、`关于`），
+        这些文本一旦被转发进手表聊天，桥接轮询时还会把它当命令再执行一遍。
+        另外兼容旧命令 `/小天才登录`。本方法与 `_is_astrbot_command`（AstrBot
+        命令）职责不同，不能互相替代。"""
         t = text.strip()
         while t.startswith("/"):
             t = t[1:].lstrip()
         if t.startswith("@") and " " in t:  # 去掉开头的 @机器人
             t = t.split(" ", 1)[1].strip()
         parts = t.split()
-        if not parts or parts[0] != "小天才":
+        if not parts:
             return False
-        subs = {"发送", "登录", "自动登录", "初始化", "命令模式", "历史消息",
-                "查看图片", "看图", "搜索", "在线人数", "提醒", "帮助", "关于", "版本",
-                "小天才登录", "help", "about", "version", "发送登录"}
-        if len(parts) == 1:
-            return True  # 单独"小天才"= 帮助
-        if parts[1] in subs:
+        first = parts[0]
+        first_cf = first.casefold()
+        if first_cf in {p.casefold() for p in _QQ_PREFIXES}:
+            if len(parts) == 1:
+                return True  # 单独前缀 = 帮助
+            return parts[1].casefold() in _SUBCOMMAND_ALIASES
+        # 旧版 QQ 命令别名（如 /小天才登录）；名称来自 commands.json -> legacy_qq
+        if first in _LEGACY_QQ or first_cf in {k.casefold() for k in _LEGACY_QQ}:
             return True
         return False
 

@@ -45,6 +45,7 @@ if not exist "%DEST%" mkdir "%DEST%"
 copy /Y "%SRC%astrbot_plugin_xtc_bridge\main.py"               "%DEST%\" >nul
 copy /Y "%SRC%astrbot_plugin_xtc_bridge\metadata.yaml"         "%DEST%\" >nul
 copy /Y "%SRC%astrbot_plugin_xtc_bridge\_conf_schema.json"     "%DEST%\" >nul
+copy /Y "%SRC%astrbot_plugin_xtc_bridge\commands.json"         "%DEST%\" >nul
 copy /Y "%SRC%astrbot_plugin_xtc_bridge\README.md"             "%DEST%\" >nul
 echo [OK] Plugin copied to %DEST%
 
