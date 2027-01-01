@@ -221,20 +221,35 @@ def create_webhook_server(bridge, host: str = "127.0.0.1", port: int = 5000,
             action = str(data.get("action") or "")
             request_id = str(data.get("request_id") or "")
             raw_msg = str(data.get("message") or data.get("raw_message") or "").strip()
+            images = extract_images(data)
             preview = raw_msg[:120]
             kind = (f"动作={_ACTION_NAMES.get(action, action)}" if action
                     else ("OneBot上报" if data.get("post_type") == "message" else "消息"))
             _log(logger, "info",
                  f"[QQ回调] 收到 {kind} 来源={_where(user, group)}"
                  + (f" 内容={preview!r}" if preview else "")
+                 + (f" 图片={len(images)}张" if images else "")
                  + (f" request_id={request_id}" if request_id else ""))
 
             message = extract_message(data, bridge, logger)
-            if message:
-                # 白名单已在校验与 extract_message 里做过（拒绝时已写日志）
-                _log(logger, "info", f"[QQ回调] 放行 -> 转发到小天才（来源={_where(user, group)}）")
-                if not _spawn(bridge.forward_to_xiaotiancai,
-                              (message, user, group, request_id), "qq-to-xtc"):
+            allowed_for_media = False
+            if message is None and images and not action:
+                if data.get("post_type") == "message" or data.get("source") == "astrbot":
+                    allowed_for_media = bool(bridge.qq_sender_allowed(user, group))
+            if message or (images and allowed_for_media):
+                # 若 OneBot raw_message 含 [CQ:image,...] 且已提取出图片，剔除原始 CQ 码避免把代码发给手表
+                clean_msg = _strip_cq_images(message or "") if images else (message or "")
+                _log(logger, "info",
+                     f"[QQ回调] 放行 -> 转发到小天才（来源={_where(user, group)}"
+                     + (f"，含 {len(images)} 张图片" if images else "") + "）")
+                if images:
+                    def _run_fwd(t=clean_msg, u=user, g=group, r=request_id, imgs=images):
+                        bridge.forward_to_xiaotiancai(t, u, g, r, images=imgs)
+                    ok_spawn = _spawn(_run_fwd, (), "qq-to-xtc")
+                else:
+                    ok_spawn = _spawn(bridge.forward_to_xiaotiancai,
+                                      (clean_msg, user, group, request_id), "qq-to-xtc")
+                if not ok_spawn:
                     _log(logger, "warning",
                          "[QQ回调] 转发任务已满（同时最多 8 个），本次回 503 让上游重投")
                     self._send(503, b"busy")
@@ -296,13 +311,16 @@ def create_webhook_server(bridge, host: str = "127.0.0.1", port: int = 5000,
                 return
 
             if data.get("post_type") == "message" or data.get("source") == "astrbot":
-                # 走到这里只有两种情况：消息是空的（图片/回环/纯命令），
-                # 或者"有内容但没通过白名单"（extract_message 已打过白名单那行日志）。
-                # 旧代码把两种情况都写成"空消息或来源不在白名单"，把用户误导成白名单没配好。
-                if raw_msg:
-                    _log(logger, "info",
-                         f"[QQ回调] 未转发：来源={_where(user, group)} 不在白名单"
-                         "（webhook.allow_from / allow_groups）")
+                # 走到这里有三种情况：空消息、仅含被过滤的特殊内容、或不在白名单。
+                if raw_msg or images:
+                    if not bridge.qq_sender_allowed(user, group):
+                        _log(logger, "info",
+                             f"[QQ回调] 未转发：来源={_where(user, group)} 不在白名单"
+                             "（webhook.allow_from / allow_groups）")
+                    else:
+                        _log(logger, "info",
+                             f"[QQ回调] 已忽略：来源={_where(user, group)} "
+                             "仅包含非文字/图片的特殊消息（已按规则过滤）")
                 else:
                     _log(logger, "info",
                          f"[QQ回调] 未转发：来源={_where(user, group)} 没有可转发的内容"
@@ -316,27 +334,228 @@ def create_webhook_server(bridge, host: str = "127.0.0.1", port: int = 5000,
     return ThreadingHTTPServer((host, port), Handler)
 
 
+_MAX_IMAGES_PER_MSG = 5
+
+
+def _strip_cq_images(text: str) -> str:
+    """剔除 OneBot raw_message 里的 `[CQ:image,...]` 段，避免原始 CQ 码被当文本发出。"""
+    import re
+    if not text or "[CQ:image" not in text:
+        return text
+    cleaned = re.sub(r"\[CQ:image(?:,[^\]]*)?\]", "", text)
+    return cleaned.strip()
+
+
+def _format_at_mention(qq: str, name: str = "") -> str:
+    """把 @ 提及统一转为可读文本：@all -> @全体成员，其余优先 @昵称，退回 @QQ号。"""
+    q = str(qq or "").strip()
+    n = str(name or "").strip().lstrip("@")
+    if q.lower() == "all":
+        return "@全体成员"
+    if n:
+        return f"@{n}"
+    if q:
+        return f"@{q}"
+    return ""
+
+
+def _is_qq_card_text(body: str) -> bool:
+    """判断纯文本是否为被适配器扁平化的 QQ JSON/XML 卡片消息。"""
+    s = (body or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if low.startswith("<?xml") or (low.startswith("<msg") and ("</msg>" in low or "serviceid=" in low or "brief=" in low)):
+        return True
+    if s.startswith("{") and s.endswith("}") and len(s) >= 16:
+        try:
+            obj = json.loads(s)
+        except Exception:  # noqa: BLE001 不是合法 JSON 就当普通文本
+            return False
+        if isinstance(obj, dict) and isinstance(obj.get("app"), str) and obj.get("app", "").strip():
+            if any(k in obj for k in ("meta", "ver", "prompt", "view", "config")):
+                return True
+    return False
+
+
+def filter_special_text(text: str) -> str:
+    """过滤 QQ 消息文本中的特殊内容：保留纯文字与 @ 提及，剔除其余 CQ 码及 JSON/XML 卡片。
+
+    若文本带有插件转发头 `[MM-DD HH:MM] [昵称] <正文>`，仅对正文过滤；
+    正文过滤后为空时整条返回空串（不留下孤立的发送者头部）。
+    """
+    import html
+    import re
+
+    if not text or not isinstance(text, str):
+        return ""
+
+    prefix = ""
+    body = text
+    m_hdr = re.match(r"^(\[\d{2}-\d{2} \d{2}:\d{2}\] \[.+?\] )(.*)$", text, flags=re.DOTALL)
+    if m_hdr:
+        prefix, body = m_hdr.group(1), m_hdr.group(2)
+
+    # 1) 处理 CQ 码：[CQ:at,...] 转为 @昵称/@QQ号/@全体成员，其余 [CQ:...] 一律剔除
+    if "[CQ:" in body:
+        def _replace_cq(m: re.Match) -> str:
+            ctype = m.group(1).lower()
+            params = m.group(2) or ""
+            if ctype != "at":
+                return ""
+            qm = re.search(r"(?:^|,)qq=([^,\]]+)", params)
+            nm = re.search(r"(?:^|,)name=([^,\]]+)", params)
+            qq = html.unescape(qm.group(1).strip()) if qm else ""
+            name = html.unescape(nm.group(1).strip()) if nm else ""
+            return _format_at_mention(qq, name)
+
+        body = re.sub(r"\[CQ:([a-zA-Z0-9_-]+)(?:,([^\]]*))?\]", _replace_cq, body)
+
+    body = body.strip()
+    # 2) 过滤被扁平化成纯文本的 JSON/XML 卡片
+    if _is_qq_card_text(body):
+        return ""
+    if not body:
+        return ""
+    return (prefix + body) if prefix else body
+
+
+def _filter_special_enabled(bridge) -> bool:
+    """读取 config.yaml -> webhook.filter_special_messages（默认 True）。"""
+    cfg = getattr(bridge, "cfg", None)
+    if not isinstance(cfg, dict):
+        return True
+    wh = cfg.get("webhook")
+    if not isinstance(wh, dict) or "filter_special_messages" not in wh:
+        return True
+    val = wh.get("filter_special_messages")
+    if isinstance(val, str):
+        return val.strip().lower() not in ("0", "false", "no", "off")
+    return bool(val)
+
+
+def extract_images(data: dict, max_images: int = _MAX_IMAGES_PER_MSG) -> list[dict]:
+    """从插件上报或 OneBot v11 事件里提取图片列表，每项为 `{url, image_b64, ext}`。
+
+    做容错与数量上限（默认最多 5 张），畸形入参直接跳过，绝不抛异常击穿 HTTP 线程。
+    """
+    import html
+    import re
+
+    if not isinstance(data, dict):
+        return []
+    out: list[dict] = []
+    limit = max(1, min(int(max_images or _MAX_IMAGES_PER_MSG), 20))
+
+    def _add(url: str = "", image_b64: str = "", ext: str = "") -> None:
+        if len(out) >= limit:
+            return
+        u = str(url or "").strip()
+        b64 = str(image_b64 or "").strip()
+        if not u and not b64:
+            return
+        item: dict[str, str] = {}
+        if u:
+            item["url"] = u
+        if b64:
+            item["image_b64"] = b64
+        e = str(ext or "").strip().lstrip(".").lower()
+        if e:
+            item["ext"] = e
+        out.append(item)
+
+    # 1) AstrBot 插件上报格式：images: [{url?, image_b64?, ext?}] 或单个 image_b64/image_url
+    raw_imgs = data.get("images")
+    if isinstance(raw_imgs, list):
+        for entry in raw_imgs:
+            if len(out) >= limit:
+                break
+            if isinstance(entry, dict):
+                _add(entry.get("url") or entry.get("image_url") or "",
+                     entry.get("image_b64") or entry.get("base64") or "",
+                     entry.get("ext") or "")
+            elif isinstance(entry, str) and entry.strip():
+                s = entry.strip()
+                if s.startswith(("http://", "https://")):
+                    _add(url=s)
+                else:
+                    _add(image_b64=s)
+    if not out:
+        if data.get("image_b64") or data.get("image_url"):
+            _add(data.get("image_url") or "", data.get("image_b64") or "",
+                 data.get("image_ext") or "")
+
+    # 2) OneBot v11 数组消息段：message: [{"type": "image", "data": {"url": "..."}}]
+    if not out and isinstance(data.get("message"), list):
+        for seg in data["message"]:
+            if len(out) >= limit:
+                break
+            if isinstance(seg, dict) and seg.get("type") == "image":
+                sd = seg.get("data") if isinstance(seg.get("data"), dict) else {}
+                u = str(sd.get("url") or sd.get("file") or "").strip()
+                if u.startswith("base64://"):
+                    _add(image_b64=u[len("base64://"):])
+                elif u.startswith(("http://", "https://")):
+                    _add(url=u)
+
+    # 3) OneBot v11 CQ 码：[CQ:image,file=...,url=https://...]
+    if not out:
+        raw_text = str(data.get("raw_message") or "")
+        if "[CQ:image" in raw_text:
+            for m in re.finditer(r"\[CQ:image,([^\]]+)\]", raw_text):
+                if len(out) >= limit:
+                    break
+                params = m.group(1)
+                um = re.search(r"(?:^|,)url=([^,\]]+)", params)
+                if um:
+                    _add(url=html.unescape(um.group(1).strip()))
+    return out
+
+
 def extract_message(data: dict, bridge, logger=None):
     """解析 OneBot v11 事件或插件转发 JSON，做白名单校验；
     返回要发到小天才的文本，不通过返回 None。
 
     注意：动作类请求（login/init/...）返回 None，由调用方按 action 分派。
+    开启 `webhook.filter_special_messages`（默认开启）时，仅保留纯文字与 @ 提及，
+    剔除语音/视频/文件/卡片/合并转发/小黄脸/引用等特殊消息段。
     """
+    filter_on = _filter_special_enabled(bridge)
     if data.get("post_type") == "message":
         # OneBot v11 HTTP 上报
-        msg = data.get("raw_message") or ""
         user = str(data.get("user_id") or "")
         group = str(data.get("group_id") or "")
         if not bridge.qq_sender_allowed(user, group):
             return None
+        segs = data.get("message")
+        if filter_on and isinstance(segs, list):
+            parts: list[str] = []
+            for seg in segs:
+                if not isinstance(seg, dict):
+                    continue
+                stype = str(seg.get("type") or "").lower()
+                sd = seg.get("data") if isinstance(seg.get("data"), dict) else {}
+                if stype == "text":
+                    t = str(sd.get("text") or "")
+                    if t:
+                        parts.append(t)
+                elif stype == "at":
+                    at_txt = _format_at_mention(sd.get("qq") or "", sd.get("name") or "")
+                    if at_txt:
+                        parts.append(at_txt)
+            msg = filter_special_text("".join(parts))
+        else:
+            raw = str(data.get("raw_message") or "")
+            msg = filter_special_text(raw) if filter_on else raw
         return msg or None
     if data.get("source") == "astrbot":
         # AstrBot 插件转发格式
-        msg = data.get("message") or ""
         user = str(data.get("user_id") or "")
         group = str(data.get("group_id") or "")
         if not bridge.qq_sender_allowed(user, group):
             return None
+        raw = str(data.get("message") or "")
+        msg = filter_special_text(raw) if filter_on else raw
         return msg or None
     return None
 

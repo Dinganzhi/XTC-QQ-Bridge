@@ -61,7 +61,7 @@ def _about_text() -> str:
 
 
 _USAGE = ("用法：\n"
-          "/小天才 发送 <文本>    把消息发到小天才手表\n"
+          "/小天才 发送 <文本>    把消息（可附带图片，IM 模式支持）发到小天才手表\n"
           "/小天才 登录          手动登录小天才\n"
           "/小天才 自动登录      开启/关闭十分钟自动登录检测\n"
           "/小天才 初始化        检测并恢复界面状态（登录/聊天/输入框）\n"
@@ -345,10 +345,18 @@ class Main(star.Star):
             sub, _, rest = raw.partition(" ")
             rest = rest.strip()
             if sub in ("发送", "send"):
-                if not rest:
-                    event.set_result(event.plain_result("用法：/小天才 发送 <文本>"))
+                images = await self._extract_event_images(event)
+                orig_rest = rest
+                if self._filter_special_enabled():
+                    rest = self._clean_special_text(rest)
+                if not rest and not images:
+                    if orig_rest:
+                        event.set_result(event.plain_result(
+                            "消息仅包含不支持转发的特殊内容（已过滤，仅支持纯文字、图片和 @ 提及）"))
+                    else:
+                        event.set_result(event.plain_result("用法：/小天才 发送 <文本>（可附带图片）"))
                     return
-                await self._send_flow(event, rest)
+                await self._send_flow(event, rest, images=images)
             elif sub in ("登录", "login"):
                 await self._login_flow(event)
             elif sub == "自动登录":
@@ -387,21 +395,200 @@ class Main(star.Star):
                 return  # 命令模式开启：只处理命令（活动记录不受影响）
             if not self._is_sender_allowed(event):
                 return
-            text = (event.message_str or "").strip()
-            if not text or text.startswith("/"):
+            raw_text = (event.message_str or "").strip()
+            if raw_text.startswith("/"):
                 return  # 跳过命令本身（命令走 on_xtc_command）
-            if self._is_astrbot_command(event, text):
+            if raw_text and self._is_astrbot_command(event, raw_text):
                 # AstrBot 唤醒阶段已把 "/help" 之类剥成 "help"（上面的 "/" 前缀因此
                 # 拦不住），这里按 AstrBot 的真实语义识别命令，别把命令当聊天转发。
                 return
-            if self._looks_like_cmd(text):
+            if raw_text and self._looks_like_cmd(raw_text):
                 return  # @机器人/无斜杠形式的命令文本（如"小天才 命令模式"）不转发
+            text = self._extract_event_text(event)
+            images = await self._extract_event_images(event)
+            if not text and not images:
+                return
             sender_name = event.get_sender_name() or str(event.get_sender_id())
             now = datetime.now().strftime("%m-%d %H:%M")
-            message = f"[{now}] [{sender_name}] {text}"
-            await self._forward_to_python(self._base_payload(event, message=message))
+            message = f"[{now}] [{sender_name}] {text}" if text else ""
+            payload = self._base_payload(event, message=message)
+            if images:
+                payload["images"] = images
+            await self._forward_to_python(payload)
         except Exception as e:  # noqa: BLE001
             self._lg().exception(f"[xtc_qq_bridge] 全量转发异常: {e}")
+
+    def _filter_special_enabled(self) -> bool:
+        """是否启用 QQ 特殊消息过滤（默认 True）。"""
+        val = self.config.get("filter_special_messages", True)
+        if isinstance(val, str):
+            return val.strip().lower() not in ("0", "false", "no", "off")
+        return bool(val)
+
+    @staticmethod
+    def _format_at(qq: str, name: str = "") -> str:
+        """格式化 @ 提及：@all -> @全体成员，其余优先 @昵称，退回 @QQ号。"""
+        q = str(qq or "").strip()
+        n = str(name or "").strip().lstrip("@")
+        if q.lower() == "all":
+            return "@全体成员"
+        if n:
+            return f"@{n}"
+        if q:
+            return f"@{q}"
+        return ""
+
+    @classmethod
+    def _clean_special_text(cls, text: str) -> str:
+        """文本层兜底过滤：保留纯文字与 @ 提及，剔除其余 CQ 码与扁平化 JSON/XML 卡片。"""
+        import html
+        import re
+
+        if not text or not isinstance(text, str):
+            return ""
+        body = text
+        if "[CQ:" in body:
+            def _replace_cq(m: re.Match) -> str:
+                ctype = m.group(1).lower()
+                params = m.group(2) or ""
+                if ctype != "at":
+                    return ""
+                qm = re.search(r"(?:^|,)qq=([^,\]]+)", params)
+                nm = re.search(r"(?:^|,)name=([^,\]]+)", params)
+                qq = html.unescape(qm.group(1).strip()) if qm else ""
+                name = html.unescape(nm.group(1).strip()) if nm else ""
+                return cls._format_at(qq, name)
+
+            body = re.sub(r"\[CQ:([a-zA-Z0-9_-]+)(?:,([^\]]*))?\]", _replace_cq, body)
+
+        body = body.strip()
+        if not body:
+            return ""
+        low = body.lower()
+        if low.startswith("<?xml") or (
+                low.startswith("<msg") and ("</msg>" in low or "serviceid=" in low or "brief=" in low)):
+            return ""
+        if body.startswith("{") and body.endswith("}") and len(body) >= 16:
+            try:
+                obj = json.loads(body)
+            except Exception:  # noqa: BLE001
+                obj = None
+            if (isinstance(obj, dict) and isinstance(obj.get("app"), str)
+                    and obj.get("app", "").strip()
+                    and any(k in obj for k in ("meta", "ver", "prompt", "view", "config"))):
+                return ""
+        return body
+
+    def _extract_event_text(self, event: AstrMessageEvent) -> str:
+        """从 AstrBot 事件提取过滤后的纯文本（含 @ 提及）。
+
+        开启 `filter_special_messages` 时，仅从消息链提取 Plain / At / AtAll 组件，
+        剔除语音/视频/文件/卡片/合并转发/小黄脸/引用等特殊组件，并对文本做 CQ/卡片兜底。
+        """
+        raw_str = (event.message_str or "").strip()
+        if not self._filter_special_enabled():
+            return raw_str
+        msg_obj = getattr(event, "message_obj", None)
+        chain = getattr(msg_obj, "message", None) if msg_obj is not None else None
+        if isinstance(chain, (list, tuple)) and len(chain) > 0:
+            parts: list[str] = []
+            for comp in chain:
+                cname = type(comp).__name__.lower()
+                if isinstance(comp, dict):
+                    ctype = str(comp.get("type") or "").lower()
+                    cd = comp.get("data") if isinstance(comp.get("data"), dict) else comp
+                    if ctype in ("plain", "text"):
+                        t = str(cd.get("text") or "")
+                        if t:
+                            parts.append(t)
+                    elif ctype == "at":
+                        at_txt = self._format_at(cd.get("qq") or "", cd.get("name") or "")
+                        if at_txt:
+                            parts.append(at_txt)
+                    elif ctype == "atall":
+                        parts.append("@全体成员")
+                else:
+                    ctype = str(getattr(comp, "type", "") or "").lower()
+                    if cname == "plain" or ctype in ("plain", "text"):
+                        t = str(getattr(comp, "text", "") or "")
+                        if t:
+                            parts.append(t)
+                    elif cname == "atall" or ctype == "atall":
+                        parts.append("@全体成员")
+                    elif cname == "at" or ctype == "at":
+                        qq = (getattr(comp, "qq", None)
+                              or getattr(comp, "target", None)
+                              or getattr(comp, "uid", None) or "")
+                        name = (getattr(comp, "name", None)
+                                or getattr(comp, "nickname", None) or "")
+                        at_txt = self._format_at(str(qq), str(name))
+                        if at_txt:
+                            parts.append(at_txt)
+            return self._clean_special_text("".join(parts))
+        return self._clean_special_text(raw_str)
+
+    async def _extract_event_images(self, event: AstrMessageEvent,
+                                    max_images: int = 5) -> list[dict]:
+        """从 AstrBot 消息链提取图片组件，返回 `[{url?, image_b64?, ext?}]`。
+
+        按鸭子类型兼容不同版本 AstrBot 的 Image 组件，不依赖私有模块。
+        """
+        import inspect
+
+        msg_obj = getattr(event, "message_obj", None)
+        chain = getattr(msg_obj, "message", None) if msg_obj is not None else None
+        if not isinstance(chain, (list, tuple)):
+            return []
+        out: list[dict] = []
+        for comp in chain:
+            if len(out) >= max_images:
+                break
+            is_img = (
+                type(comp).__name__ == "Image"
+                or str(getattr(comp, "type", "")).lower() == "image"
+                or (isinstance(comp, dict) and str(comp.get("type", "")).lower() == "image")
+            )
+            if not is_img:
+                continue
+            item: dict[str, str] = {}
+            if isinstance(comp, dict):
+                raw_data = comp.get("data") if isinstance(comp.get("data"), dict) else comp
+                u = str(raw_data.get("url") or raw_data.get("file") or "").strip()
+                b64 = str(raw_data.get("image_b64") or raw_data.get("base64") or "").strip()
+                if u.startswith("base64://"):
+                    b64 = u[len("base64://"):]
+                    u = ""
+                if u.startswith(("http://", "https://")):
+                    item["url"] = u
+                if b64:
+                    item["image_b64"] = b64
+            else:
+                u = str(getattr(comp, "url", "") or "").strip()
+                f = str(getattr(comp, "file", "") or "").strip()
+                if u.startswith(("http://", "https://")):
+                    item["url"] = u
+                elif f.startswith(("http://", "https://")):
+                    item["url"] = f
+                elif f.startswith("base64://"):
+                    item["image_b64"] = f[len("base64://"):]
+                # 无公网 URL 时尝试调用 convert_to_base64() 取字节
+                if not item.get("url") and not item.get("image_b64"):
+                    conv = getattr(comp, "convert_to_base64", None)
+                    if callable(conv):
+                        try:
+                            res = conv()
+                            if inspect.isawaitable(res):
+                                res = await res
+                            if isinstance(res, str) and res.strip():
+                                s = res.strip()
+                                if s.startswith("base64://"):
+                                    s = s[len("base64://"):]
+                                item["image_b64"] = s
+                        except Exception:  # noqa: BLE001 单张转换失败不影响其它图片/文本
+                            pass
+            if item:
+                out.append(item)
+        return out
 
     def _remember_platform(self, event: AstrMessageEvent) -> None:
         """记下这条事件来自哪个平台，**最近用过的排最前**（作为未配置 platform_id 时的兜底）。"""
@@ -558,12 +745,14 @@ class Main(star.Star):
             pass
 
     # ------------------------------------------------------------------ 各子命令实现
-    async def _send_flow(self, event: AstrMessageEvent, content: str) -> None:
-        """/小天才 发送 <文本>：发送并等待桥接结果，引用+@ 回复。"""
+    async def _send_flow(self, event: AstrMessageEvent, content: str,
+                         images: list[dict] | None = None) -> None:
+        """/小天才 发送 <文本>（可附带图片）：发送并等待桥接结果，引用+@ 回复。"""
         sender_name = event.get_sender_name() or str(event.get_sender_id())
         now = datetime.now().strftime("%m-%d %H:%M")
-        message = f"[{now}] [{sender_name}] {content}"
-        result = await self._post_and_wait(event, message=message, timeout=90)
+        message = f"[{now}] [{sender_name}] {content}" if content else ""
+        extra = {"images": images} if images else None
+        result = await self._post_and_wait(event, message=message, timeout=90, extra=extra)
         if result:
             event.set_result(event.plain_result(result))
         else:
