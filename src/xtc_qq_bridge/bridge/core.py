@@ -552,8 +552,11 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
             try:
                 kind = job[0]
                 if kind == "send":
-                    _, text, user_id, group_id, request_id = job
-                    self._do_send_job(text, user_id, group_id, request_id)
+                    _, text, user_id, group_id, request_id = job[:5]
+                    images = job[5] if len(job) > 5 else None
+                    segments = job[6] if len(job) > 6 else None
+                    self._do_send_job(text, user_id, group_id, request_id,
+                                      images=images, segments=segments)
                 elif kind == "forward":
                     # 小天才 -> QQ 的转发放在工作线程做：插件要等 QQ 侧真实结果才回包
                     # （最长 30 秒），放在轮询线程里会把"读屏"一起拖住。
@@ -917,11 +920,20 @@ class MessageBridge(MediaMixin, ForwardingMixin, ReverseMixin, LoginMixin,
                                 self._media_retry_clear(mkey)
                                 skip_media = False
                                 mhash = self._media_hash(sticker)
-                                # 判重必须用**同一个身份**：入队时 `_queue_forward` 打的是
-                                # `label or media_hash` 点，无时间标签的媒体打的就是这个哈希点，
-                                # 而上面的首次判重只看 label，查不到；异步转发还没写完 history
-                                # 时同一张图会被下一轮再次入队（A1）。
-                                if mhash and self._media_identity_seen(contact, text, mhash):
+                                # 回声：QQ→手表刚发出的图片，手表端再轮询到时用内容哈希/URL
+                                # 识别并跳过；EchoFilter 只有 60 秒，不会像长期 history 那样
+                                # 误杀用户之后真的又发一次的同一张图。
+                                _src_url = str((sticker or {}).get("source") or "")
+                                if ((mhash and self.echo.is_echo(mhash))
+                                        or (_src_url and self.echo.is_echo("url:" + _src_url))):
+                                    self._log("info", "[跳过] 这张图片/表情是桥接刚发给手表的回声，"
+                                                      f"不再回传: {text[:24]!r}")
+                                    skip_media = True
+                                elif mhash and self._media_identity_seen(contact, text, mhash):
+                                    # 判重必须用**同一个身份**：入队时 `_queue_forward` 打的是
+                                    # `label or media_hash` 点，无时间标签的媒体打的就是这个哈希点，
+                                    # 而上面的首次判重只看 label，查不到；异步转发还没写完 history
+                                    # 时同一张图会被下一轮再次入队（A1）。
                                     self._log("info", "[跳过] 这张图片/表情之前已转发过"
                                                       f"（内容相同），不再重复: {text[:24]!r}")
                                     skip_media = True

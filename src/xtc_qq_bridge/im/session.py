@@ -567,6 +567,131 @@ class ImSession:
         resp = self.send(40, payload)
         return self.code_of(resp)
 
+    @staticmethod
+    def build_sticker_content(download_url: str, *, code: str = "") -> str:
+        """构造贴纸/表情消息的 `tag14` JSON（`content` 内层带 appPath，textMsgType=0）。
+
+        QQ 的 GIF 表情包与普通图片分开走这里，避免被手表端当作静态照片处理。
+        协议依据是接收侧贴纸帧 `content` 里的 appPath/code/emojiType 结构；
+        GIF 若被服务端拒绝，调用方会回退到普通图片帧（见 server_xtc.send_image）。
+        """
+        import hashlib
+
+        url = str(download_url or "")
+        code = str(code or "").strip()
+        if not code:
+            code = "watch_" + hashlib.md5(url.encode("utf-8")).hexdigest()[:16]
+        inner = {
+            "appPath": url,
+            "code": code,
+            "emojiType": 1,
+            "facecode": code,
+        }
+        return json.dumps(
+            {
+                "content": json.dumps(inner, ensure_ascii=False, separators=(",", ":")),
+                "hintType": -1,
+                "isSensitive": False,
+                "msgNewContent": "",
+                "msgNewType": 0,
+                "showType": 0,
+                "text": "",
+                "textMsgType": 0,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    def build_sticker_payload(self, receiver_id: int, download_url: str, *,
+                              code: str = "", msg_type: int = 1,
+                              content_type: int = 3, cfg: dict | None = None) -> bytes:
+        """构造 `cmd 40` 贴纸消息 TLV 载荷。"""
+        import uuid as _uuid
+
+        c = cfg or _load_cfg()
+        content = self.build_sticker_content(download_url, code=code)
+        return (
+            tlv_int(1, 100000 + int(time.time()) % 100000)
+            + tlv_int(11, int(c["im_sender_account_id"]))
+            + tlv_int(16, int(content_type))
+            + tlv(14, content.encode("utf-8"))
+            + tlv(15, _uuid.uuid4().hex.encode())
+            + tlv_int(13, int(msg_type))
+            + tlv_int(10, int(receiver_id))
+            + tlv_int(12, int(c["im_regist_id"]))
+        )
+
+    def send_sticker(self, receiver_id: int, download_url: str, *,
+                     code: str = "", msg_type: int = 1,
+                     content_type: int = 3, cfg: dict | None = None) -> int | None:
+        """给单个联系人发一条贴纸/表情消息（`cmd 40`）。"""
+        payload = self.build_sticker_payload(
+            receiver_id, download_url, code=code,
+            msg_type=msg_type, content_type=content_type, cfg=cfg,
+        )
+        resp = self.send(40, payload)
+        return self.code_of(resp)
+
+    @staticmethod
+    def build_image_content(download_url: str, *, width: int = 0, height: int = 0,
+                            track_md5: str = "", url_deadline: int = 0) -> str:
+        """构造图片消息的 `tag14` JSON（与接收侧照片帧 `msgNewType=6 / textMsgType=2` 对齐）。"""
+        deadline = int(url_deadline or (int(time.time() * 1000) + 7 * 86400 * 1000))
+        inner = {
+            "source": {
+                "downloadUrl": str(download_url),
+                "width": max(0, int(width or 0)),
+                "height": max(0, int(height or 0)),
+                "urlDeadline": deadline,
+            },
+            "trackMd5": str(track_md5 or ""),
+        }
+        return json.dumps(
+            {
+                "msgNewType": 6,
+                "textMsgType": 2,
+                "msgNewContent": json.dumps(inner, ensure_ascii=False, separators=(",", ":")),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+
+    def build_image_payload(self, receiver_id: int, download_url: str, *,
+                            width: int = 0, height: int = 0, track_md5: str = "",
+                            url_deadline: int = 0, msg_type: int = 1,
+                            content_type: int = 3, cfg: dict | None = None) -> bytes:
+        """构造 `cmd 40` 图片消息的 TLV 载荷（便于单测与探测脚本 --dry-run 复用）。"""
+        import uuid as _uuid
+
+        c = cfg or _load_cfg()
+        content = self.build_image_content(
+            download_url, width=width, height=height,
+            track_md5=track_md5, url_deadline=url_deadline,
+        )
+        return (
+            tlv_int(1, 100000 + int(time.time()) % 100000)
+            + tlv_int(11, int(c["im_sender_account_id"]))
+            + tlv_int(16, int(content_type))
+            + tlv(14, content.encode("utf-8"))
+            + tlv(15, _uuid.uuid4().hex.encode())
+            + tlv_int(13, int(msg_type))
+            + tlv_int(10, int(receiver_id))
+            + tlv_int(12, int(c["im_regist_id"]))
+        )
+
+    def send_image(self, receiver_id: int, download_url: str, *,
+                   width: int = 0, height: int = 0, track_md5: str = "",
+                   url_deadline: int = 0, msg_type: int = 1,
+                   content_type: int = 3, cfg: dict | None = None) -> int | None:
+        """给单个联系人发一条图片消息（`cmd 40`，`msgNewType=6 / textMsgType=2`）。"""
+        payload = self.build_image_payload(
+            receiver_id, download_url, width=width, height=height,
+            track_md5=track_md5, url_deadline=url_deadline,
+            msg_type=msg_type, content_type=content_type, cfg=cfg,
+        )
+        resp = self.send(40, payload)
+        return self.code_of(resp)
+
     def login_from_captured(self, frame_path: Path | None = None) -> int | None:
         """用抓到的登录帧明文重新加密后发出，返回状态码。
 

@@ -7,5 +7,6 @@
   "allow_senders": [],
   "allow_groups": [],
   "platform_id": "",
-  "command_shortcuts": []
+  "command_shortcuts": [],
+  "pending_send_timeout": 120
 }

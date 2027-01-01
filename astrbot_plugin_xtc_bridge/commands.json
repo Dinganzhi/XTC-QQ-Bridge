@@ -1,77 +1,194 @@
 {
-  "prefixes": ["小天才", "xtc"],
+  "prefixes": [
+    "小天才",
+    "xtc"
+  ],
   "legacy_qq": {
     "小天才登录": "login"
   },
   "usage": {
-    "qq": ["send", "login", "auto_login", "init", "history", "image", "command_mode", "about", "help"],
-    "watch": ["search", "online", "remind", "history", "image", "about", "help"]
+    "qq": [
+      "send",
+      "login",
+      "auto_login",
+      "init",
+      "history",
+      "image",
+      "command_mode",
+      "about",
+      "help"
+    ],
+    "watch": [
+      "search",
+      "online",
+      "remind",
+      "history",
+      "image",
+      "about",
+      "help"
+    ]
   },
   "commands": {
     "send": {
-      "aliases": ["发送", "send"],
-      "qq": {"args": "<文本>", "help": "把消息发到小天才手表"},
+      "aliases": [
+        "发送",
+        "send"
+      ],
+      "qq": {
+        "args": "<文本> [图片]",
+        "help": "把消息发到小天才手表（可附带图片，IM 模式支持）；不带参数时等待下一条消息"
+      },
       "watch": null
     },
     "login": {
-      "aliases": ["登录", "login"],
-      "qq": {"args": "", "help": "手动登录小天才"},
+      "aliases": [
+        "登录",
+        "login"
+      ],
+      "qq": {
+        "args": "",
+        "help": "手动登录小天才"
+      },
       "watch": null
     },
     "auto_login": {
-      "aliases": ["自动登录", "auto_login"],
-      "qq": {"args": "", "help": "开启/关闭十分钟自动登录检测"},
+      "aliases": [
+        "自动登录",
+        "auto_login"
+      ],
+      "qq": {
+        "args": "",
+        "help": "开启/关闭十分钟自动登录检测"
+      },
       "watch": null
     },
     "init": {
-      "aliases": ["初始化", "init"],
-      "qq": {"args": "", "help": "检测并恢复界面状态（登录/聊天/输入框）"},
+      "aliases": [
+        "初始化",
+        "init"
+      ],
+      "qq": {
+        "args": "",
+        "help": "检测并恢复界面状态（登录/聊天/输入框）"
+      },
       "watch": null
     },
     "history": {
-      "aliases": ["历史消息", "history"],
-      "qq": {"args": "[条数] [来源]", "help": "查看历史记录（默认20条，可只看 手表/QQ群/QQ私聊）"},
-      "watch": {"args": "[条数] [来源]", "help": "查看最近 N 条对话（1-100，默认 20），可只看某个来源"}
+      "aliases": [
+        "历史消息",
+        "history"
+      ],
+      "qq": {
+        "args": "[条数] [来源]",
+        "help": "查看历史记录（默认20条，可只看 手表/QQ群/QQ私聊）"
+      },
+      "watch": {
+        "args": "[条数] [来源]",
+        "help": "查看最近 N 条对话（1-100，默认 20），可只看某个来源"
+      }
     },
     "image": {
-      "aliases": ["查看图片", "看图", "image"],
-      "qq": {"args": "<编码>", "help": "把历史里那张图重新发回来（编码见历史里的 #xxx）"},
-      "watch": {"args": "<编码>", "help": "把历史里归档的图片/表情重新发回 QQ（编码见历史里的 #xxx）"}
+      "aliases": [
+        "查看图片",
+        "看图",
+        "image"
+      ],
+      "qq": {
+        "args": "<编码>",
+        "help": "把历史里那张图重新发回来（编码见历史里的 #xxx）"
+      },
+      "watch": {
+        "args": "<编码>",
+        "help": "把历史里归档的图片/表情重新发回 QQ（编码见历史里的 #xxx）"
+      }
     },
     "ai": {
-      "aliases": ["对话", "聊天", "ai"],
+      "aliases": [
+        "对话",
+        "聊天",
+        "ai"
+      ],
       "qq": null,
-      "watch": {"args": "<内容>", "help": "与 AstrBot AI 对话（对话 清空 清空上下文）"}
+      "watch": {
+        "args": "<内容>",
+        "help": "与 AstrBot AI 对话（对话 清空 清空上下文）"
+      }
     },
     "search": {
-      "aliases": ["搜索", "search"],
+      "aliases": [
+        "搜索",
+        "search"
+      ],
       "qq": null,
-      "watch": {"args": "<昵称>", "help": "在白名单 QQ 私聊/群聊中按昵称找人（附最后消息时间）"}
+      "watch": {
+        "args": "<昵称>",
+        "help": "在白名单 QQ 私聊/群聊中按昵称找人（附最后消息时间）"
+      }
     },
     "online": {
-      "aliases": ["在线人数", "online"],
+      "aliases": [
+        "在线人数",
+        "online"
+      ],
       "qq": null,
-      "watch": {"args": "<分钟>", "help": "统计最近 N 分钟白名单 QQ 会话发言人数（1-60）"}
+      "watch": {
+        "args": "<分钟>",
+        "help": "统计最近 N 分钟白名单 QQ 会话发言人数（1-60）"
+      }
     },
     "remind": {
-      "aliases": ["提醒", "remind"],
+      "aliases": [
+        "提醒",
+        "remind"
+      ],
       "qq": null,
-      "watch": {"args": "<群号> <QQID> [内容]", "help": "在指定 QQ 群内 @ 提醒该用户（群号需在白名单）"}
+      "watch": {
+        "args": "<群号> <QQID> [内容]",
+        "help": "在指定 QQ 群内 @ 提醒该用户（群号需在白名单）"
+      }
     },
     "about": {
-      "aliases": ["关于", "about", "版本", "version"],
-      "qq": {"args": "", "help": "查看版本、作者、贡献者、仓库、许可证与版权信息"},
-      "watch": {"args": "", "help": "查看版本、作者、贡献者、仓库、许可证信息（结果写回聊天）"}
+      "aliases": [
+        "关于",
+        "about",
+        "版本",
+        "version"
+      ],
+      "qq": {
+        "args": "",
+        "help": "查看版本、作者、贡献者、仓库、许可证与版权信息"
+      },
+      "watch": {
+        "args": "",
+        "help": "查看版本、作者、贡献者、仓库、许可证信息（结果写回聊天）"
+      }
     },
     "command_mode": {
-      "aliases": ["命令模式", "command_mode"],
-      "qq": {"args": "", "help": "切换命令模式（开=仅命令转发；关=所有新消息都转发）"},
+      "aliases": [
+        "命令模式",
+        "command_mode"
+      ],
+      "qq": {
+        "args": "",
+        "help": "切换命令模式（开=仅命令转发；关=所有新消息都转发）"
+      },
       "watch": null
     },
     "help": {
-      "aliases": ["帮助", "help", "-h", "?"],
-      "qq": {"args": "", "help": "显示本帮助"},
-      "watch": {"args": "", "help": "显示本帮助"}
+      "aliases": [
+        "帮助",
+        "help",
+        "-h",
+        "?"
+      ],
+      "qq": {
+        "args": "",
+        "help": "显示本帮助"
+      },
+      "watch": {
+        "args": "",
+        "help": "显示本帮助"
+      }
     }
   }
 }

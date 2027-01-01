@@ -159,6 +159,18 @@ xiaotiancai:
                                                  # 超出自动拆成多条发送（优先按换行断开），
                                                  # 不再像旧版那样静默截断；命令结果、AI 回复、
                                                  # QQ→手表转发都走这个上限。
+  # IM 直连模式（不依赖 ADB；启用时取消注释并将 mode 设为 "im"）：
+  # mode: "adb"                                  # adb（默认）| im
+  # im:
+  #   credentials: "~/.config/xtc-bridge/imoo-credentials.json"
+  #   contacts: {}                               # 联系人名 -> 对方 imAccountId
+  #   upload_mode: "auto"                        # 发图上传策略：auto | imoo | passthrough_url | webhook
+  #   upload_space_type: "im"                    # POST /token/uploadNew/{spaceType} 的 spaceType
+  #   max_send_image_bytes: 5242880              # 单张发送图片体积上限（默认 5 MB）；超限时
+  #                                              # 上传模式会尝试压缩成 PNG，透传模式会拒绝并提示
+  #   gif_send_mode: "sticker"                   # GIF 表情发送方式：sticker（贴纸帧，失败回退图片）| image
+  #   upload_webhook_url: ""                     # upload_mode=webhook 时的自定义图床上传地址
+  #   upload_webhook_token: ""                   # 自定义图床 Bearer Token（可选）
   # cmd_prefixes: ["/小天才", "/xtc"]           # 手表侧命令前缀（默认同时支持 /小天才 与 /xtc；
                                                  # 命令名/子命令中英文别名统一在
                                                  # astrbot_plugin_xtc_bridge/commands.json 维护）
@@ -301,6 +313,7 @@ webhook:
   token: "change-me-webhook-token"               # 需与插件配置的 python_callback_token 一致
   allow_from: []                                 # 允许触发 /小天才 的私聊 QQ 号
   allow_groups: []                               # 允许触发 /小天才 的群号
+  filter_special_messages: true                  # 过滤 QQ 除纯文字/图片/@ 外的特殊消息（语音/视频/文件/卡片/合并转发/小黄脸/引用等）
 
 # ---------------------------------------------------------------------
 #  表情与图片转发（仅 小天才 → QQ 单向）

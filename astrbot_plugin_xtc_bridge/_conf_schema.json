@@ -58,5 +58,15 @@
     "type": "string",
     "default": "",
     "description": "AI 对话使用的 AstrBot 人格（填人格名称或 ID）；留空使用 AstrBot 当前默认人格"
+  },
+  "filter_special_messages": {
+    "type": "bool",
+    "default": true,
+    "description": "过滤 QQ 除纯文字/图片/@ 提及外的特殊消息（语音/视频/文件/卡片/合并转发/小黄脸/引用等）"
+  },
+  "pending_send_timeout": {
+    "type": "int",
+    "default": 120,
+    "description": "「/小天才 发送」不带参数时等待用户下一条消息的超时（秒，15-600）；超时后不再截获后续消息"
   }
 }

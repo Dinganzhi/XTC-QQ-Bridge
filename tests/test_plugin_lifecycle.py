@@ -7,6 +7,7 @@ import json
 import re
 import sys
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -478,9 +479,9 @@ class _FakeEvent:
     """插件测试用事件：模拟 AstrBot 唤醒/命令参数与结果收集。"""
 
     def __init__(self, text: str, *, sender: str = "10001", group: str = "",
-                 woken: bool = True):
+                 woken: bool = True, chain=None):
         self.message_str = text
-        self.message_obj = types.SimpleNamespace(message=[], message_str=text)
+        self.message_obj = types.SimpleNamespace(message=list(chain or []), message_str=text)
         self.is_at_or_wake_command = woken
         self.session = types.SimpleNamespace(platform_id="napcat", session_id=sender)
         self._sender = sender
@@ -533,8 +534,8 @@ class CommandShortcutTests(unittest.IsolatedAsyncioTestCase):
                 plugin = self._make_plugin({"command_shortcuts": [f"xs={target}"]})
                 seen = []
 
-                async def fake_send(event, content):
-                    seen.append(content)
+                async def fake_send(event, content="", images=None, segments=None):
+                    seen.append(segments[0]["text"] if segments else content)
 
                 plugin._send_flow = fake_send
                 ev = _FakeEvent("xs 你好")
@@ -566,8 +567,8 @@ class CommandShortcutTests(unittest.IsolatedAsyncioTestCase):
         })
         seen = []
 
-        async def fake_send(event, content):
-            seen.append(content)
+        async def fake_send(event, content="", images=None, segments=None):
+            seen.append(segments[0]["text"] if segments else content)
 
         plugin._send_flow = fake_send
         ev = _FakeEvent("xs 你好", sender="10001")
@@ -621,6 +622,160 @@ class ForwardHandlerTests(unittest.TestCase):
         handler.do_POST()
         self.assertFalse(replies[0]["ok"])
         self.assertTrue(future.cancelled, "send continued after its HTTP caller timed out")
+
+
+class SendOrderPendingVideoTests(unittest.IsolatedAsyncioTestCase):
+    """QQ→小天才：图文顺序、分组标记前置、无参数等待下一条、视频拦截。"""
+
+    def _make_plugin(self, config=None):
+        return PLUGIN.Main(types.SimpleNamespace(), config=config or {})
+
+    @staticmethod
+    def _image(url="", b64=None):
+        d = {"type": "image", "url": url}
+        if b64:
+            d["image_b64"] = b64
+        return d
+
+    async def test_mixed_command_passes_segments_in_order(self):
+        plugin = self._make_plugin()
+        seen = []
+
+        async def fake_send(event, content="", images=None, segments=None):
+            seen.append(segments)
+
+        plugin._send_flow = fake_send
+        ev = _FakeEvent("/小天才 发送 看这个", chain=[
+            {"type": "plain", "text": "/小天才 发送 看这个"},
+            self._image("https://qq.com/a.jpg"),
+            {"type": "plain", "text": "后面还有字"},
+        ])
+        await plugin.on_xtc_command(ev, "发送 看这个")
+        self.assertEqual(seen, [[
+            {"type": "text", "text": "看这个"},
+            {"type": "image", "url": "https://qq.com/a.jpg"},
+            {"type": "text", "text": "后面还有字"},
+        ]])
+        self.assertEqual(ev.results, [])
+
+    async def test_no_args_prompts_then_captures_next_message(self):
+        plugin = self._make_plugin()
+        posted = []
+
+        async def fake_post(event, message="", action="", timeout=90, extra=None):
+            posted.append({"message": message, "extra": extra or {}})
+            return "发送成功：测试"
+
+        plugin._post_and_wait = fake_post
+        ev = _FakeEvent("/小天才 发送", chain=[{"type": "plain", "text": "/小天才 发送"}])
+        await plugin.on_xtc_command(ev, "发送")
+        self.assertEqual(len(posted), 0)
+        self.assertTrue(ev.results and "请" in ev.results[0] and "内容" in ev.results[0])
+        # 同用户下一条消息：文字 + 图 + 文字，应按原顺序、带发送头
+        ev2 = _FakeEvent("你好", chain=[
+            {"type": "plain", "text": "你好"},
+            self._image("https://qq.com/b.png"),
+            {"type": "plain", "text": "图后"},
+        ])
+        await plugin.on_all_message(ev2)
+        self.assertEqual(len(posted), 1)
+        segs = posted[0]["extra"]["segments"]
+        self.assertEqual([x["type"] for x in segs], ["text", "image", "text"])
+        self.assertIn("你好", segs[0]["text"])
+        self.assertTrue(segs[0]["text"].startswith("["))
+        self.assertEqual(segs[1]["url"], "https://qq.com/b.png")
+        self.assertEqual(segs[2]["text"], "图后")
+        self.assertEqual(ev2.results, ["发送成功：测试"])
+        self.assertTrue(ev2._has_send_oper)
+        # 等待状态已消费：再发一条普通消息不会再次被当内容发送
+        ev3 = _FakeEvent("下一条", chain=[{"type": "plain", "text": "下一条"}])
+        await plugin.on_all_message(ev3)
+        self.assertEqual(len(posted), 1)
+
+    async def test_pending_expires(self):
+        plugin = self._make_plugin()
+        plugin._send_flow = AsyncMock()
+        ev = _FakeEvent("/小天才 发送")
+        await plugin.on_xtc_command(ev, "发送")
+        plugin._pending_sends[plugin._send_pending_key(ev)] = time.time() - 9999
+        ev2 = _FakeEvent("过期后的普通消息")
+        await plugin.on_all_message(ev2)
+        plugin._send_flow.assert_not_awaited()
+
+    async def test_pending_message_is_not_captured_when_other_sender(self):
+        plugin = self._make_plugin({"allow_senders": ["10001", "20002"]})
+        plugin._send_flow = AsyncMock()
+        ev = _FakeEvent("/小天才 发送", sender="10001")
+        await plugin.on_xtc_command(ev, "发送")
+        ev2 = _FakeEvent("别人的消息", sender="20002")
+        await plugin.on_all_message(ev2)
+        plugin._send_flow.assert_not_awaited()
+
+    async def test_video_blocks_whole_message(self):
+        plugin = self._make_plugin({"command_mode": False})
+        plugin._send_flow = AsyncMock()
+        forwarded = []
+
+        async def fake_forward(payload):
+            forwarded.append(payload)
+            return "OK"
+
+        plugin._forward_to_python = fake_forward
+        # 命令带视频：整条不发送并提示
+        ev = _FakeEvent("/小天才 发送 看视频", chain=[
+            {"type": "plain", "text": "/小天才 发送 看视频"},
+            {"type": "video", "url": "https://qq.com/v.mp4"},
+        ])
+        await plugin.on_xtc_command(ev, "发送 看视频")
+        self.assertEqual(forwarded, [])
+        plugin._send_flow.assert_not_awaited()
+        self.assertTrue(ev.results and "视频" in ev.results[0])
+        # 全量转发里带视频：也不发，并提示
+        ev2 = _FakeEvent("看视频", chain=[
+            {"type": "plain", "text": "看视频"},
+            {"type": "video"},
+        ])
+        await plugin.on_all_message(ev2)
+        self.assertEqual(forwarded, [])
+        self.assertTrue(ev2.results and "视频" in ev2.results[0])
+
+    async def test_gif_image_is_marked_as_gif(self):
+        plugin = self._make_plugin({"command_mode": False})
+        posted = []
+
+        async def fake_forward(payload):
+            posted.append(payload)
+            return "OK"
+
+        plugin._forward_to_python = fake_forward
+        ev = _FakeEvent("", chain=[self._image("https://qq.com/x.gif")])
+        await plugin.on_all_message(ev)
+        self.assertEqual(len(posted), 1)
+        segs = posted[0]["segments"]
+        self.assertEqual(segs[0]["kind"], "gif")
+        self.assertEqual(segs[0]["ext"], "gif")
+
+    async def test_command_image_only_sends_without_pending(self):
+        plugin = self._make_plugin()
+        seen = []
+
+        async def fake_send(event, content="", images=None, segments=None):
+            seen.append(segments)
+
+        plugin._send_flow = fake_send
+        ev = _FakeEvent("/小天才 发送", chain=[
+            {"type": "plain", "text": "/小天才 发送"},
+            self._image("https://qq.com/only.jpg"),
+        ])
+        await plugin.on_xtc_command(ev, "发送")
+        self.assertEqual(seen, [[{"type": "image", "url": "https://qq.com/only.jpg"}]])
+
+    async def test_shortcut_without_args_enters_pending(self):
+        plugin = self._make_plugin({"command_shortcuts": ["xs=send"]})
+        ev = _FakeEvent("/xs")
+        await plugin.on_all_message(ev)
+        self.assertTrue(ev.results and "请" in ev.results[0] and "内容" in ev.results[0])
+        self.assertTrue(plugin._pending_send_active(ev))
 
 
 if __name__ == "__main__":
