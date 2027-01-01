@@ -288,7 +288,8 @@ class AstrBotPluginFilterTests(unittest.TestCase):
 
         plugin._forward_to_python = fake_forward
 
-        # 1) 混合消息：保留 @机器人自己 + @全体成员 + Plain + Image，过滤 Reply/Face/Record
+        # 1) 混合消息：跳过开头的 @机器人（与 AstrBot message_str 一致），保留
+        #    @全体成员 + Plain + Image，过滤 Reply/Face/Record
         ev_mix = FakeEvent("raw", [
             Reply(),
             At("99999", "机器人"),
@@ -301,7 +302,7 @@ class AstrBotPluginFilterTests(unittest.TestCase):
         ])
         asyncio.run(plugin.on_all_message(ev_mix))
         self.assertEqual(len(posted), 1)
-        self.assertTrue(posted[0]["message"].endswith(" @机器人 @全体成员 大家看图"))
+        self.assertTrue(posted[0]["message"].endswith(" @全体成员 大家看图"))
         self.assertEqual(posted[0]["images"], [{"url": "https://qq.com/a.png"}])
 
         # 2) 纯特殊消息：静默忽略，不转发
