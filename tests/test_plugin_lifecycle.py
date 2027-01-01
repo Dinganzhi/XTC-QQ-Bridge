@@ -770,6 +770,21 @@ class SendOrderPendingVideoTests(unittest.IsolatedAsyncioTestCase):
         await plugin.on_xtc_command(ev, "发送")
         self.assertEqual(seen, [[{"type": "image", "url": "https://qq.com/only.jpg"}]])
 
+    async def test_leading_at_bot_is_not_part_of_content(self):
+        plugin = self._make_plugin()
+        seen = []
+
+        async def fake_send(event, content="", images=None, segments=None):
+            seen.append(segments)
+
+        plugin._send_flow = fake_send
+        ev = _FakeEvent("/小天才 发送 你好", chain=[
+            {"type": "at", "data": {"qq": "99999", "name": "机器人"}},
+            {"type": "plain", "text": "/小天才 发送 你好"},
+        ])
+        await plugin.on_xtc_command(ev, "发送 你好")
+        self.assertEqual(seen, [[{"type": "text", "text": "你好"}]])
+
     async def test_shortcut_without_args_enters_pending(self):
         plugin = self._make_plugin({"command_shortcuts": ["xs=send"]})
         ev = _FakeEvent("/xs")

@@ -809,6 +809,22 @@ class Main(star.Star):
         return ""
 
     @staticmethod
+    def _is_at_comp(comp) -> bool:
+        if isinstance(comp, dict):
+            return str(comp.get("type") or "").lower() == "at"
+        cname = type(comp).__name__.lower()
+        ct = str(getattr(comp, "type", "") or "").lower()
+        return cname == "at" or ct in ("at", "componenttype.at")
+
+    @staticmethod
+    def _at_qq(comp) -> str:
+        if isinstance(comp, dict):
+            d = comp.get("data") if isinstance(comp.get("data"), dict) else comp
+            return str(d.get("qq") or d.get("user_id") or "").strip()
+        return str(getattr(comp, "qq", None) or getattr(comp, "target", None)
+                   or getattr(comp, "uid", None) or "").strip()
+
+    @staticmethod
     def _guess_image_ext(url: str = "", name: str = "", b64: str = "") -> str:
         for cand in (url, name):
             try:
@@ -905,6 +921,10 @@ class Main(star.Star):
         chain = getattr(msg_obj, "message", None) if msg_obj is not None else None
         if isinstance(chain, (list, tuple)) and len(chain) > 0:
             buf: list[str] = []
+            try:
+                self_id = str(event.get_self_id() or "")
+            except Exception:  # noqa: BLE001
+                self_id = ""
 
             def _flush_text() -> None:
                 if buf:
@@ -916,6 +936,12 @@ class Main(star.Star):
             for comp in chain:
                 kind = self._comp_kind(comp)
                 if kind == "text":
+                    # AstrBot 的 message_str 会忽略第一个 @机器人；链里仍保留该 At 组件。
+                    # 命令/等待发送都按链取内容，这里同样跳过开头的 @机器人，否则命令头
+                    # 前会多出 "@机器人"，导致 /小天才 发送 无法从链里剥离。
+                    if (self._is_at_comp(comp) and not segments and not buf
+                            and self_id and self._at_qq(comp) == self_id):
+                        continue
                     t = self._text_from_comp(comp)
                     if t:
                         buf.append(t)
